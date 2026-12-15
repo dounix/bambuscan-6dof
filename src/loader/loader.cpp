@@ -195,18 +195,19 @@ DWORD ResolveTargetPid(const std::wstring& target) {
 void PrintUsage() {
   std::wprintf(
       L"Usage:\n"
-      L"  bambuscan_loader.exe --launch [--exe <path>] [--dll <path>]\n"
-      L"  bambuscan_loader.exe --attach [pid|name] [--dll <path>]\n"
-      L"  bambuscan_loader.exe --unload [pid|name] [--dll <path>]\n"
-      L"  bambuscan_loader.exe --selftest [pid|name]\n"
-      L"  bambuscan_loader.exe --status [pid|name] [--dll <path>]\n");
+      L"  bambuscan_6dof.exe [--exe <path>] [--dll <path>]  (attach if running, else launch)\n"
+      L"  bambuscan_6dof.exe --launch [--exe <path>] [--dll <path>]\n"
+      L"  bambuscan_6dof.exe --attach [pid|name] [--dll <path>]\n"
+      L"  bambuscan_6dof.exe --unload [pid|name] [--dll <path>]\n"
+      L"  bambuscan_6dof.exe --selftest [pid|name]\n"
+      L"  bambuscan_6dof.exe --status [pid|name] [--dll <path>]\n");
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   const std::wstring selfDir = bambu6dof::GetModuleDirectory(nullptr);
-  std::wstring mode = L"--attach";
+  std::wstring mode = L"--auto";
   std::wstring target = kDefaultProcess;
   std::wstring exePath = kDefaultExe;
   std::wstring dllPath = selfDir + L"\\" + kDefaultDllName;
@@ -216,7 +217,7 @@ int wmain(int argc, wchar_t** argv) {
     if (arg == L"--help" || arg == L"-h") {
       PrintUsage();
       return 0;
-    } else if (arg == L"--launch" || arg == L"--attach" ||
+    } else if (arg == L"--auto" || arg == L"--launch" || arg == L"--attach" ||
                arg == L"--unload" || arg == L"--selftest" ||
                arg == L"--status") {
       mode = arg;
@@ -236,6 +237,15 @@ int wmain(int argc, wchar_t** argv) {
 
   std::error_code ec;
   dllPath = std::filesystem::weakly_canonical(dllPath, ec).wstring();
+
+  if (mode == L"--auto") {
+    const DWORD existingPid = ResolveTargetPid(target);
+    if (existingPid != 0) {
+      mode = L"--attach";
+    } else {
+      mode = L"--launch";
+    }
+  }
 
   if (mode == L"--launch") {
     if (!std::filesystem::exists(exePath)) {

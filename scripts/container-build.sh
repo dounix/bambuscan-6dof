@@ -21,7 +21,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ROOT/src" \
 
 echo
 echo "== DLL import audit (must have zero MinGW runtime DLLs) =="
-for bin in "$BUILD/bambuscan_6dof.dll" "$BUILD/bambuscan_loader.exe"; do
+for bin in "$BUILD/bambuscan_6dof.dll" "$BUILD/bambuscan_6dof.exe"; do
   echo "-- $bin --"
   imports=$(x86_64-w64-mingw32-objdump -p "$bin" | grep "DLL Name:" | awk '{print $3}')
   echo "$imports"

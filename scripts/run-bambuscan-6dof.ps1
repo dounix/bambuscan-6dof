@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+    [switch]$Launch,
     [switch]$Attach,
     [switch]$Unload,
     [switch]$SelfTest,
@@ -9,7 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$loader = Join-Path $root 'build\bambuscan_loader.exe'
+$loader = Join-Path $root 'build\bambuscan_6dof.exe'
 $dll = Join-Path $root 'build\bambuscan_6dof.dll'
 
 if (-not (Test-Path -LiteralPath $loader)) {
@@ -24,7 +25,9 @@ if ($Status) {
     & $loader --selftest $Target
 } elseif ($Attach) {
     & $loader --attach $Target --dll $dll
-} else {
+} elseif ($Launch) {
     & $loader --launch --dll $dll
+} else {
+    & $loader --auto $Target --dll $dll
 }
 exit $LASTEXITCODE

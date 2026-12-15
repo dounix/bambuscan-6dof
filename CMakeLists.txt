@@ -74,6 +74,9 @@ target_link_options(bambuscan_loader PRIVATE
   -static-libgcc
   -static-libstdc++
 )
+set_target_properties(bambuscan_loader PROPERTIES
+  OUTPUT_NAME "bambuscan_6dof"
+)
 
 # ---------------------------------------------------------------------------
 # Copy default config next to build outputs
