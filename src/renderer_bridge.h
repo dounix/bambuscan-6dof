@@ -32,6 +32,29 @@ struct PendingCameraPose {
   float bestViewScale = 0.9f;
 };
 
+struct RendererOffsets {
+  size_t qtglViewerOffset = 0xA8;
+  int qtglRefreshSlot = 35;
+
+  size_t viewerModelOffset = 0x188;
+  size_t viewerCameraOffset = 0x1E8;
+
+  size_t orthoScaleOffset = 0x18;
+  size_t orthoTranslateOffset = 0x30;
+  size_t orthoTranslateMirror1 = 0x48;
+  size_t orthoTranslateMirror2 = 0x60;
+  size_t orthoRotateOffset = 0x78;
+  size_t orthoRotateDragCopy = 0x98;
+  size_t orthoLockedOffset = 0x388;
+
+  size_t perspFovYOffset = 0x20;
+  size_t perspNearZOffset = 0x28;
+  size_t perspFarZOffset = 0x30;
+  size_t perspTranslateOffset = 0x50;
+  size_t perspRotateOffset = 0x98;
+  size_t perspLockedOffset = 0x198;
+};
+
 class RendererBridge {
  public:
   static RendererBridge& Get();
@@ -67,6 +90,7 @@ class RendererBridge {
   RendererBridge() = default;
 
   bool ResolveSymbols();
+  void ProbeOffsets();
   bool InstallHooks();
   void UninstallHooks();
 
@@ -92,16 +116,28 @@ class RendererBridge {
   void* fnViewerFrame_ = nullptr;
   void* fnViewerGetViewPort_ = nullptr;
   void* fnViewerGetFrameCount_ = nullptr;
+  void* fnViewerGetCamera_ = nullptr;
+  void* fnViewerGetSceneData_ = nullptr;
   void* fnModelGetBBox_ = nullptr;
   void* fnQtRefresh_ = nullptr;
 
+  void* fnOrthoGetMatrix_ = nullptr;
+  void* fnOrthoGetTranslate_ = nullptr;
+  void* fnOrthoGetRotate_ = nullptr;
   void* fnOrthoSetTranslate_ = nullptr;
   void* fnOrthoSetRotate_ = nullptr;
   void* fnOrthoBestView_ = nullptr;
 
+  void* fnPerspGetFovY_ = nullptr;
+  void* fnPerspGetNearZ_ = nullptr;
+  void* fnPerspGetFarZ_ = nullptr;
+  void* fnPerspGetTranslate_ = nullptr;
+  void* fnPerspGetRotate_ = nullptr;
   void* fnPerspSetMatrix_ = nullptr;
   void* fnPerspSetFovY_ = nullptr;
   void* fnPerspResetView_ = nullptr;
+
+  RendererOffsets offsets_{};
 
   // Hook slots
   void** vtableFrameSlot_ = nullptr;

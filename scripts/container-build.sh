@@ -11,12 +11,17 @@ cmake -S "$ROOT" -B "$BUILD" \
 cmake --build "$BUILD" -j"$(nproc)"
 
 echo
-echo "== camera_math unit tests (native g++) =="
+echo "== unit tests (native g++) =="
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ROOT/src" \
   "$ROOT/tests/test_camera_math.cpp" \
   "$ROOT/src/camera_math.cpp" \
   -o /tmp/test_camera_math
 /tmp/test_camera_math
+
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ROOT/src" \
+  "$ROOT/tests/test_offset_probe.cpp" \
+  -o /tmp/test_offset_probe
+/tmp/test_offset_probe
 
 echo
 echo "== DLL import audit (must have zero MinGW runtime DLLs) =="

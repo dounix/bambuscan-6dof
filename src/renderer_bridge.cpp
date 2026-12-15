@@ -2,6 +2,7 @@
 
 #include "common/log.h"
 #include "common/win_util.h"
+#include "offset_probe.h"
 
 #include <windows.h>
 
@@ -12,33 +13,19 @@ namespace bambu6dof {
 
 namespace {
 
-// Verified offsets in SceneRenderer.dll (Bambu Scan 1.0.0.50)
-constexpr size_t kViewerModelOffset = 0x188;   // SharedPtr<Model> ptr
-constexpr size_t kViewerCameraOffset = 0x1E8;  // SharedPtr<Camera> ptr
-
-constexpr size_t kOrthoScaleOffset = 0x18;
-constexpr size_t kOrthoTranslateOffset = 0x30;
-constexpr size_t kOrthoTranslateMirror1 = 0x48;
-constexpr size_t kOrthoTranslateMirror2 = 0x60;
-constexpr size_t kOrthoRotateOffset = 0x78;
-constexpr size_t kOrthoRotateDragCopy = 0x98;
-constexpr size_t kOrthoLockedOffset = 0x388;
-
-constexpr size_t kPerspFovYOffset = 0x20;
-constexpr size_t kPerspNearZOffset = 0x28;
-constexpr size_t kPerspFarZOffset = 0x30;
-constexpr size_t kPerspTranslateOffset = 0x50;
-constexpr size_t kPerspRotateOffset = 0x98;
-constexpr size_t kPerspLockedOffset = 0x198;
-
 using ViewerFrameFn = void(__fastcall*)(void* viewer);
 using ViewerGetViewPortFn = void*(__fastcall*)(void* viewer, int32_t out[4]);
 using ViewerGetFrameCountFn = int(__fastcall*)(void* viewer);
 using ModelGetBBoxFn = void*(__fastcall*)(void* model, float out[16]);
 using QtRefreshFn = void(__fastcall*)(void* viewer);
+using OrthoGetTranslateFn = void*(__fastcall*)(void* cam, double out[3]);
+using OrthoGetRotateFn = void*(__fastcall*)(void* cam, double out[4]);
 using OrthoSetTranslateFn = void(__fastcall*)(void* cam, const double vec[3]);
 using OrthoSetRotateFn = void(__fastcall*)(void* cam, const double quat[4]);
 using OrthoBestViewFn = void(__fastcall*)(void* cam, float margin);
+using PerspGetDoubleFn = double(__fastcall*)(const void* cam);
+using PerspGetTranslateFn = void*(__fastcall*)(const void* cam, double out[3]);
+using PerspGetRotateFn = void*(__fastcall*)(const void* cam, double out[4]);
 using PerspSetMatrixFn = void(__fastcall*)(void* cam, const double mat[16]);
 using PerspSetFovYFn = void(__fastcall*)(void* cam, double fovDeg);
 using PerspResetViewFn = void(__fastcall*)(void* cam);
@@ -208,6 +195,7 @@ bool RendererBridge::Initialize(const std::atomic<bool>& stopFlag, int waitMs) {
   if (!ResolveSymbols()) {
     return false;
   }
+  ProbeOffsets();
   if (!InstallHooks()) {
     return false;
   }
@@ -249,7 +237,8 @@ void RendererBridge::WakeRenderers() {
             (qtglQObjVt && vt == qtglQObjVt) ||
             (fnQObjInherits && fnQObjInherits(widget, "sr::QtGlRenderer"));
         if (isQtGl) {
-          void* viewer = static_cast<uint8_t*>(widget) + 0xA8;
+          void* viewer =
+              static_cast<uint8_t*>(widget) + offsets_.qtglViewerOffset;
           if (IsQtGlViewer(viewer)) {
             reinterpret_cast<QtRefreshFn>(fnQtRefresh_)(viewer);
             ++woken;
@@ -280,9 +269,21 @@ bool RendererBridge::ResolveSymbols() {
       ResolveProc(sceneDll_, "?GetViewPort@Viewer@sr@@QEAA?AUViewPort@2@XZ");
   fnViewerGetFrameCount_ =
       ResolveProc(sceneDll_, "?GetFrameCount@Viewer@sr@@QEAAHXZ");
-  fnModelGetBBox_ =
-      ResolveProc(sceneDll_, "?GetBoundingBox@Model@sr@@QEAA?AVBoundingBox_AABB@2@XZ");
+  fnViewerGetCamera_ = ResolveProc(
+      sceneDll_, "?GetCamera@Viewer@sr@@QEBA?AV?$SharedPtr@VCamera@sr@@@2@XZ");
+  fnViewerGetSceneData_ = ResolveProc(
+      sceneDll_,
+      "?GetSceneData@Viewer@sr@@QEBA?AV?$SharedPtr@VModel@sr@@@2@XZ");
+  fnModelGetBBox_ = ResolveProc(
+      sceneDll_, "?GetBoundingBox@Model@sr@@QEAA?AVBoundingBox_AABB@2@XZ");
 
+  fnOrthoGetMatrix_ = ResolveProc(
+      sceneDll_, "?GetMatrix@OrthographicCamera@sr@@UEAA?AVMatrix4X4d@2@XZ");
+  fnOrthoGetTranslate_ = ResolveProc(
+      sceneDll_,
+      "?GetTranslate@OrthographicCamera@sr@@QEAA?AV?$Vector3@N@2@XZ");
+  fnOrthoGetRotate_ = ResolveProc(
+      sceneDll_, "?GetRotate@OrthographicCamera@sr@@QEAA?AVQuat@2@XZ");
   fnOrthoSetTranslate_ = ResolveProc(
       sceneDll_, "?SetTranslate@OrthographicCamera@sr@@QEAAXV?$Vector3@N@2@@Z");
   fnOrthoSetRotate_ = ResolveProc(
@@ -290,6 +291,17 @@ bool RendererBridge::ResolveSymbols() {
   fnOrthoBestView_ =
       ResolveProc(sceneDll_, "?BestView@OrthographicCamera@sr@@UEAAXM@Z");
 
+  fnPerspGetFovY_ =
+      ResolveProc(sceneDll_, "?GetFovY@PerspectiveCamera@sr@@QEBANXZ");
+  fnPerspGetNearZ_ =
+      ResolveProc(sceneDll_, "?GetNearZ@PerspectiveCamera@sr@@QEBANXZ");
+  fnPerspGetFarZ_ =
+      ResolveProc(sceneDll_, "?GetFarZ@PerspectiveCamera@sr@@QEBANXZ");
+  fnPerspGetTranslate_ = ResolveProc(
+      sceneDll_,
+      "?GetTranslate@PerspectiveCamera@sr@@QEBA?AV?$Vector3@N@2@XZ");
+  fnPerspGetRotate_ = ResolveProc(
+      sceneDll_, "?GetRotate@PerspectiveCamera@sr@@QEBA?AVQuat@2@XZ");
   fnPerspSetMatrix_ = ResolveProc(
       sceneDll_, "?SetMatrix@PerspectiveCamera@sr@@UEAAXAEBVMatrix4X4d@2@@Z");
   fnPerspSetFovY_ =
@@ -311,6 +323,104 @@ bool RendererBridge::ResolveSymbols() {
     return false;
   }
   return true;
+}
+
+void RendererBridge::ProbeOffsets() {
+  offsets_ = RendererOffsets{};
+
+  bool pQtglViewer = false;
+  bool pRefreshSlot = false;
+  bool pViewerCam = false;
+  bool pViewerModel = false;
+  bool pOrthoScale = false;
+  bool pOrthoT = false;
+  bool pOrthoR = false;
+  bool pOrthoLock = false;
+  bool pPerspLock = false;
+
+  if (qtglViewerVtable_ && IsReadable(qtglViewerVtable_, sizeof(void*))) {
+    void* slot0 = *reinterpret_cast<void* const*>(qtglViewerVtable_);
+    if (slot0 && IsReadable(slot0, 16)) {
+      pQtglViewer = ProbeSubRcxImm(static_cast<const uint8_t*>(slot0), 16, 0x10,
+                                   0x400, offsets_.qtglViewerOffset);
+    }
+  }
+
+  if (qtglViewerVtable_ && fnQtRefresh_) {
+    auto* entries = reinterpret_cast<void* const*>(qtglViewerVtable_);
+    for (int i = 0; i < 128; ++i) {
+      if (!IsReadable(&entries[i], sizeof(void*))) break;
+      if (entries[i] == fnQtRefresh_ ||
+          ResolveJmpThunk(entries[i]) == fnQtRefresh_) {
+        offsets_.qtglRefreshSlot = i;
+        pRefreshSlot = true;
+        break;
+      }
+    }
+  }
+
+  if (fnViewerGetCamera_ && IsReadable(fnViewerGetCamera_, 0x90)) {
+    pViewerCam = ProbeSharedPtrGetterOffset(
+        static_cast<const uint8_t*>(fnViewerGetCamera_), 0x90, 0x40, 0x800,
+        offsets_.viewerCameraOffset);
+  }
+
+  if (fnViewerGetSceneData_ && IsReadable(fnViewerGetSceneData_, 0x90)) {
+    pViewerModel = ProbeSharedPtrGetterOffset(
+        static_cast<const uint8_t*>(fnViewerGetSceneData_), 0x90, 0x40, 0x800,
+        offsets_.viewerModelOffset);
+  }
+
+  if (fnOrthoGetMatrix_ && IsReadable(fnOrthoGetMatrix_, 0x100)) {
+    pOrthoScale = ProbeMovsdFromReg(
+        static_cast<const uint8_t*>(fnOrthoGetMatrix_), 0x100, 0x08, 0x200,
+        offsets_.orthoScaleOffset);
+  }
+
+  if (fnOrthoGetTranslate_ && IsReadable(fnOrthoGetTranslate_, 0x20)) {
+    pOrthoT = ProbeMovupsXmm0Rcx(
+        static_cast<const uint8_t*>(fnOrthoGetTranslate_), 0x20, 0x08, 0x400,
+        offsets_.orthoTranslateOffset);
+    if (pOrthoT) {
+      offsets_.orthoTranslateMirror1 = offsets_.orthoTranslateOffset + 0x18;
+      offsets_.orthoTranslateMirror2 = offsets_.orthoTranslateOffset + 0x30;
+    }
+  }
+
+  if (fnOrthoGetRotate_ && IsReadable(fnOrthoGetRotate_, 0x20)) {
+    pOrthoR = ProbeMovupsXmm0Rcx(
+        static_cast<const uint8_t*>(fnOrthoGetRotate_), 0x20, 0x08, 0x400,
+        offsets_.orthoRotateOffset);
+    if (pOrthoR) {
+      offsets_.orthoRotateDragCopy = offsets_.orthoRotateOffset + 0x20;
+    }
+  }
+
+  if (fnOrthoSetTranslate_ && IsReadable(fnOrthoSetTranslate_, 0x30)) {
+    pOrthoLock = ProbeCmpByteRcxZero(
+        static_cast<const uint8_t*>(fnOrthoSetTranslate_), 0x30, 0x40, 0x800,
+        offsets_.orthoLockedOffset);
+  }
+
+  if (fnPerspSetMatrix_ && IsReadable(fnPerspSetMatrix_, 0x40)) {
+    pPerspLock = ProbeCmpByteRcxZero(
+        static_cast<const uint8_t*>(fnPerspSetMatrix_), 0x40, 0x40, 0x800,
+        offsets_.perspLockedOffset);
+  }
+
+  LOG_INF(
+      "offsets: qtglViewer=0x%zx(%c) refreshSlot=%d(%c) viewerCam=0x%zx(%c) "
+      "viewerModel=0x%zx(%c) orthoScale=0x%zx(%c) orthoT=0x%zx(%c) "
+      "orthoR=0x%zx(%c) orthoLock=0x%zx(%c) perspLock=0x%zx(%c)",
+      offsets_.qtglViewerOffset, pQtglViewer ? 'P' : 'F',
+      offsets_.qtglRefreshSlot, pRefreshSlot ? 'P' : 'F',
+      offsets_.viewerCameraOffset, pViewerCam ? 'P' : 'F',
+      offsets_.viewerModelOffset, pViewerModel ? 'P' : 'F',
+      offsets_.orthoScaleOffset, pOrthoScale ? 'P' : 'F',
+      offsets_.orthoTranslateOffset, pOrthoT ? 'P' : 'F',
+      offsets_.orthoRotateOffset, pOrthoR ? 'P' : 'F',
+      offsets_.orthoLockedOffset, pOrthoLock ? 'P' : 'F',
+      offsets_.perspLockedOffset, pPerspLock ? 'P' : 'F');
 }
 
 bool RendererBridge::InstallHooks() {
@@ -369,10 +479,21 @@ bool RendererBridge::IsQtGlViewer(const void* viewer) const {
   if (vt == qtglViewerVtable_) {
     return true;
   }
-  if (fnQtRefresh_ && IsReadable(vt, 36 * sizeof(void*))) {
-    auto* entries = reinterpret_cast<void* const*>(vt);
-    if (entries[35] == fnQtRefresh_ ||
-        ResolveJmpThunk(entries[35]) == fnQtRefresh_) {
+  if (!fnQtRefresh_) {
+    return false;
+  }
+  auto* entries = reinterpret_cast<void* const*>(vt);
+  if (offsets_.qtglRefreshSlot >= 0 &&
+      IsReadable(&entries[offsets_.qtglRefreshSlot], sizeof(void*))) {
+    void* slot = entries[offsets_.qtglRefreshSlot];
+    if (slot == fnQtRefresh_ || ResolveJmpThunk(slot) == fnQtRefresh_) {
+      return true;
+    }
+  }
+  for (int i = 0; i < 64; ++i) {
+    if (!IsReadable(&entries[i], sizeof(void*))) break;
+    if (entries[i] == fnQtRefresh_ ||
+        ResolveJmpThunk(entries[i]) == fnQtRefresh_) {
       return true;
     }
   }
@@ -409,7 +530,7 @@ bool RendererBridge::ReadLiveCamera(void* viewer, CameraSnapshot& out) const {
 
   void* cam =
       *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(viewer) +
-                                      kViewerCameraOffset);
+                                      offsets_.viewerCameraOffset);
   const bool isOrtho = IsOrthoCamera(cam);
   const bool isPersp = !isOrtho && IsPerspCamera(cam);
   if (!isOrtho && !isPersp) {
@@ -428,41 +549,67 @@ bool RendererBridge::ReadLiveCamera(void* viewer, CameraSnapshot& out) const {
 
   if (isOrtho) {
     const auto* c = static_cast<const uint8_t*>(cam);
-    if (!IsReadable(c, 0x390)) {
+    if (!IsReadable(c, offsets_.orthoLockedOffset + 1)) {
       return false;
     }
-    std::memcpy(&out.ortho.scale, c + kOrthoScaleOffset, sizeof(double));
+    std::memcpy(&out.ortho.scale, c + offsets_.orthoScaleOffset,
+                sizeof(double));
     double t[3]{};
     double r[4]{};
-    std::memcpy(t, c + kOrthoTranslateOffset, sizeof(t));
-    std::memcpy(r, c + kOrthoRotateOffset, sizeof(r));
+    if (fnOrthoGetTranslate_) {
+      reinterpret_cast<OrthoGetTranslateFn>(fnOrthoGetTranslate_)(cam, t);
+    } else {
+      std::memcpy(t, c + offsets_.orthoTranslateOffset, sizeof(t));
+    }
+    if (fnOrthoGetRotate_) {
+      reinterpret_cast<OrthoGetRotateFn>(fnOrthoGetRotate_)(cam, r);
+    } else {
+      std::memcpy(r, c + offsets_.orthoRotateOffset, sizeof(r));
+    }
     out.ortho.translate = {t[0], t[1], t[2]};
     out.ortho.rotate = {r[0], r[1], r[2], r[3]};
-    out.locked = (*(c + kOrthoLockedOffset) != 0);
+    out.locked = (*(c + offsets_.orthoLockedOffset) != 0);
   } else {
     const auto* c = static_cast<const uint8_t*>(cam);
-    if (!IsReadable(c, 0x1A0)) {
+    if (!IsReadable(c, offsets_.perspLockedOffset + 1)) {
       return false;
     }
-    std::memcpy(&out.persp.fovYDeg, c + kPerspFovYOffset, sizeof(double));
-    std::memcpy(&out.persp.nearZ, c + kPerspNearZOffset, sizeof(double));
-    std::memcpy(&out.persp.farZ, c + kPerspFarZOffset, sizeof(double));
+    out.persp.fovYDeg =
+        fnPerspGetFovY_
+            ? reinterpret_cast<PerspGetDoubleFn>(fnPerspGetFovY_)(cam)
+            : *reinterpret_cast<const double*>(c + offsets_.perspFovYOffset);
+    out.persp.nearZ =
+        fnPerspGetNearZ_
+            ? reinterpret_cast<PerspGetDoubleFn>(fnPerspGetNearZ_)(cam)
+            : *reinterpret_cast<const double*>(c + offsets_.perspNearZOffset);
+    out.persp.farZ =
+        fnPerspGetFarZ_
+            ? reinterpret_cast<PerspGetDoubleFn>(fnPerspGetFarZ_)(cam)
+            : *reinterpret_cast<const double*>(c + offsets_.perspFarZOffset);
     double t[3]{};
     double r[4]{};
-    std::memcpy(t, c + kPerspTranslateOffset, sizeof(t));
-    std::memcpy(r, c + kPerspRotateOffset, sizeof(r));
+    if (fnPerspGetTranslate_) {
+      reinterpret_cast<PerspGetTranslateFn>(fnPerspGetTranslate_)(cam, t);
+    } else {
+      std::memcpy(t, c + offsets_.perspTranslateOffset, sizeof(t));
+    }
+    if (fnPerspGetRotate_) {
+      reinterpret_cast<PerspGetRotateFn>(fnPerspGetRotate_)(cam, r);
+    } else {
+      std::memcpy(r, c + offsets_.perspRotateOffset, sizeof(r));
+    }
     out.persp.translate = {t[0], t[1], t[2]};
     out.persp.rotate = {r[0], r[1], r[2], r[3]};
-    out.locked = (*(c + kPerspLockedOffset) != 0);
+    out.locked = (*(c + offsets_.perspLockedOffset) != 0);
   }
 
   // Read live Model bounding box if present.
   out.modelBBox = {};
   if (fnModelGetBBox_ && IsReadable(static_cast<const uint8_t*>(viewer) +
-                                        kViewerModelOffset,
+                                        offsets_.viewerModelOffset,
                                     sizeof(void*))) {
     void* model = *reinterpret_cast<void* const*>(
-        static_cast<const uint8_t*>(viewer) + kViewerModelOffset);
+        static_cast<const uint8_t*>(viewer) + offsets_.viewerModelOffset);
     if (model && IsReadable(model, 0x120)) {
       alignas(16) float bboxBuf[16]{};
       reinterpret_cast<ModelGetBBoxFn>(fnModelGetBBox_)(model, bboxBuf);
@@ -502,7 +649,7 @@ void RendererBridge::ApplyPendingToCamera(void* viewer, void* cam,
 
   if (!pending.isPerspective && IsOrthoCamera(cam)) {
     auto* c = static_cast<uint8_t*>(cam);
-    if (*(c + kOrthoLockedOffset) != 0) {
+    if (*(c + offsets_.orthoLockedOffset) != 0) {
       return;
     }
     const double s =
@@ -517,16 +664,16 @@ void RendererBridge::ApplyPendingToCamera(void* viewer, void* cam,
     const Quat q = NormalizeQuat(pending.ortho.rotate);
     const double r[4] = {q.x, q.y, q.z, q.w};
 
-    std::memcpy(c + kOrthoScaleOffset, &s, sizeof(double));
-    std::memcpy(c + kOrthoTranslateMirror1, t, sizeof(t));
-    std::memcpy(c + kOrthoTranslateMirror2, t, sizeof(t));
-    std::memcpy(c + kOrthoRotateDragCopy, r, sizeof(r));
+    std::memcpy(c + offsets_.orthoScaleOffset, &s, sizeof(double));
+    std::memcpy(c + offsets_.orthoTranslateMirror1, t, sizeof(t));
+    std::memcpy(c + offsets_.orthoTranslateMirror2, t, sizeof(t));
+    std::memcpy(c + offsets_.orthoRotateDragCopy, r, sizeof(r));
 
     reinterpret_cast<OrthoSetTranslateFn>(fnOrthoSetTranslate_)(cam, t);
     reinterpret_cast<OrthoSetRotateFn>(fnOrthoSetRotate_)(cam, r);
   } else if (pending.isPerspective && IsPerspCamera(cam) && fnPerspSetMatrix_) {
     auto* c = static_cast<uint8_t*>(cam);
-    if (*(c + kPerspLockedOffset) != 0) {
+    if (*(c + offsets_.perspLockedOffset) != 0) {
       return;
     }
     Vec3 ex, ey, ez;
@@ -561,10 +708,10 @@ void RendererBridge::OnViewerFrame(void* viewer) {
               : 0;
       if (area > 0) {
         void* cam = *reinterpret_cast<void* const*>(
-            static_cast<const uint8_t*>(viewer) + kViewerCameraOffset);
+            static_cast<const uint8_t*>(viewer) + offsets_.viewerCameraOffset);
         if (IsOrthoCamera(cam) || IsPerspCamera(cam)) {
           void* model = *reinterpret_cast<void* const*>(
-              static_cast<const uint8_t*>(viewer) + kViewerModelOffset);
+              static_cast<const uint8_t*>(viewer) + offsets_.viewerModelOffset);
           const bool hasModel = (model != nullptr);
           void* cur = activeViewer_.load(std::memory_order_acquire);
           const int curArea = activeArea_.load(std::memory_order_acquire);
@@ -616,7 +763,7 @@ void RendererBridge::OnViewerFrame(void* viewer) {
     }
     if (pending.valid) {
       void* cam = *reinterpret_cast<void* const*>(
-          static_cast<const uint8_t*>(viewer) + kViewerCameraOffset);
+          static_cast<const uint8_t*>(viewer) + offsets_.viewerCameraOffset);
       ApplyPendingToCamera(viewer, cam, pending);
     }
   }
