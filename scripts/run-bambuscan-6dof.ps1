@@ -1,0 +1,30 @@
+[CmdletBinding()]
+param(
+    [switch]$Attach,
+    [switch]$Unload,
+    [switch]$SelfTest,
+    [switch]$Status,
+    [string]$Target = 'Bambu Scan.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$loader = Join-Path $root 'build\bambuscan_loader.exe'
+$dll = Join-Path $root 'build\bambuscan_6dof.dll'
+
+if (-not (Test-Path -LiteralPath $loader)) {
+    throw "Loader not found at $loader. Run .\scripts\build.ps1 first."
+}
+
+if ($Status) {
+    & $loader --status $Target --dll $dll
+} elseif ($Unload) {
+    & $loader --unload $Target --dll $dll
+} elseif ($SelfTest) {
+    & $loader --selftest $Target
+} elseif ($Attach) {
+    & $loader --attach $Target --dll $dll
+} else {
+    & $loader --launch --dll $dll
+}
+exit $LASTEXITCODE
