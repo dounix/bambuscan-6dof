@@ -206,31 +206,14 @@ long NavlibController::GetCameraMatrix(navlib::matrix_t& matrix) const {
 }
 
 long NavlibController::GetCameraTarget(navlib::point_t& target) const {
-  const CameraSnapshot snap = GetEffectiveSnapshot();
-  if (!snap.valid) {
-    return navlib::make_result_code(navlib::navlib_errc::no_data_available);
-  }
-  if (snap.modelBBox.valid) {
-    const Vec3 center = (snap.modelBBox.min + snap.modelBBox.max) * 0.5;
-    target = {center.x, center.y, center.z};
-    return 0;
-  }
-  target = {0.0, 0.0, 0.0};
-  return 0;
+  (void)target;
+  // Free camera: returning a fixed target locks NavLib out of panning.
+  return navlib::make_result_code(navlib::navlib_errc::no_data_available);
 }
 
 long NavlibController::GetPointerPosition(navlib::point_t& position) const {
-  const CameraSnapshot snap = GetEffectiveSnapshot();
-  if (!snap.valid) {
-    return navlib::make_result_code(navlib::navlib_errc::no_data_available);
-  }
-  if (snap.modelBBox.valid) {
-    const Vec3 center = (snap.modelBBox.min + snap.modelBBox.max) * 0.5;
-    position = {center.x, center.y, center.z};
-    return 0;
-  }
-  position = {0.0, 0.0, 0.0};
-  return 0;
+  (void)position;
+  return navlib::make_result_code(navlib::navlib_errc::no_data_available);
 }
 
 long NavlibController::GetViewConstructionPlane(navlib::plane_t& plane) const {
