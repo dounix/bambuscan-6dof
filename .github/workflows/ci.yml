@@ -60,7 +60,8 @@ jobs:
           fi
           chmod +x "$bin"
           "$bin" --version || true
-          "$bin" scan
+          mkdir -p /tmp/empty_bin
+          PATH=/tmp/empty_bin "$bin" scan
 
   build-and-test:
     name: Cross-compile Windows x64 + unit tests + import audit
