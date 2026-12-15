@@ -6,8 +6,7 @@ BUILD="$ROOT/build"
 
 cmake -S "$ROOT" -B "$BUILD" \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64.cmake" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DTDXWARE_SDK_DIR=/sdk
+  -DCMAKE_BUILD_TYPE=Release
 
 cmake --build "$BUILD" -j"$(nproc)"
 

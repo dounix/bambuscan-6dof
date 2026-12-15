@@ -5,6 +5,7 @@ param(
     [switch]$Unload,
     [switch]$SelfTest,
     [switch]$Status,
+    [string]$Exe = '',
     [string]$Target = 'Bambu Scan.exe'
 )
 
@@ -17,6 +18,11 @@ if (-not (Test-Path -LiteralPath $loader)) {
     throw "Loader not found at $loader. Run .\scripts\build.ps1 first."
 }
 
+$exeArgs = @()
+if ($Exe -ne '') {
+    $exeArgs = @('--exe', $Exe)
+}
+
 if ($Status) {
     & $loader --status $Target --dll $dll
 } elseif ($Unload) {
@@ -26,8 +32,8 @@ if ($Status) {
 } elseif ($Attach) {
     & $loader --attach $Target --dll $dll
 } elseif ($Launch) {
-    & $loader --launch --dll $dll
+    & $loader --launch @exeArgs --dll $dll
 } else {
-    & $loader --auto $Target --dll $dll
+    & $loader --auto $Target @exeArgs --dll $dll
 }
 exit $LASTEXITCODE

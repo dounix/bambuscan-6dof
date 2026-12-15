@@ -9,11 +9,6 @@ if(NOT WIN32)
   message(FATAL_ERROR "Use the MinGW-w64 cross toolchain (cmake/mingw-w64.cmake).")
 endif()
 
-set(TDXWARE_SDK_DIR "/sdk" CACHE PATH "3DxWare SDK root")
-if(NOT EXISTS "${TDXWARE_SDK_DIR}/inc/SpaceMouse/CNavigation3D.hpp")
-  message(FATAL_ERROR "3DxWare SDK not found at ${TDXWARE_SDK_DIR}")
-endif()
-
 add_compile_definitions(
   UNICODE
   _UNICODE
@@ -39,12 +34,8 @@ add_library(bambuscan_6dof SHARED
   src/navlib_controller.cpp
   ${COMMON_SRC}
 )
-target_include_directories(bambuscan_6dof PRIVATE
-  src
-  "${TDXWARE_SDK_DIR}/inc"
-)
+target_include_directories(bambuscan_6dof PRIVATE src)
 target_link_libraries(bambuscan_6dof PRIVATE
-  "${TDXWARE_SDK_DIR}/lib/x64/TDxNavLib.lib"
   user32
   advapi32
 )

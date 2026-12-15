@@ -2,6 +2,8 @@
 
 Native 3Dconnexion 3DxWare NavLib (`CNavigation3D` / `TDxNavLib.dll`) injector for **Bambu Scan** (`C:\Program Files\Bambu Scan\Bambu Scan`), enabling true **simultaneous 6-DoF navigation** (orbit yaw/pitch/roll + camera-relative pan X/Y + zoom) directly on Bambu Scan's renderer camera without mouse emulation.
 
+Only tested with object mode, I don't use fly/camera mode
+
 ---
 
 ## Features
@@ -45,7 +47,7 @@ Extract the release zip (`bambuscan_6dof.exe`, `bambuscan_6dof.dll`, `bambuscan_
 
 ### Runtime Configuration (`bambuscan_6dof.ini`)
 
-Place `bambuscan_6dof.ini` next to `bambuscan_6dof.dll`:
+Place `bambuscan_6dof.ini` next to `bambuscan_6dof.exe` / `bambuscan_6dof.dll`:
 
 ```ini
 [bambuscan_6dof]
@@ -54,7 +56,17 @@ allow_roll=1
 selftest=0
 log_level=info
 profile=Bambu Scan
+exe_path=C:\Program Files\Bambu Scan\Bambu Scan\Bambu Scan.exe
 ```
+
+#### Configuring the Bambu Scan Executable Path
+
+If Bambu Scan is installed in a non-default location, configure the path using any of these options (in priority order, highest first):
+
+1. **CLI flag**: `.\bambuscan_6dof.exe --exe "D:\Apps\Bambu Scan\Bambu Scan.exe"`
+2. **Environment variable**: `$env:BAMBUSCAN_EXE = "D:\Apps\Bambu Scan\Bambu Scan.exe"`
+3. **Config file (`bambuscan_6dof.ini`)**: set `exe_path=D:\Apps\Bambu Scan\Bambu Scan.exe` under `[bambuscan_6dof]`
+4. **Default**: `C:\Program Files\Bambu Scan\Bambu Scan\Bambu Scan.exe`
 
 Runtime logs are written to `bambuscan_6dof.log` next to the DLL.
 
@@ -62,11 +74,10 @@ Runtime logs are written to `bambuscan_6dof.log` next to the DLL.
 
 ## Building Locally (Podman Container)
 
-The build runs entirely inside a Debian `bookworm-slim` MinGW-w64 container so no compilers or toolchains are installed on your Windows host.
+The build runs entirely inside a Debian `bookworm-slim` MinGW-w64 container with **no proprietary 3DxWare SDK required at build time** (`TDxNavLib.dll` is loaded dynamically at runtime from the installed 3Dconnexion driver).
 
 Prerequisites:
-- **Podman**
-- **3DxWare SDK** extracted locally (default path `E:\temp\spacemouse\3DxWareSDK`, override with `-SdkDir`)
+- **Podman** (or Docker)
 
 ```powershell
 cd E:\temp\spacemouse\bambuscan-6dof
@@ -85,22 +96,9 @@ This builds the container image (`bambuscan-6dof-build`), cross-compiles `build\
 - **Dependabot with Cooldown**: [.github/dependabot.yml](.github/dependabot.yml) monitors `github-actions` and `docker` dependencies with a 7-day release cooldown.
 - **Least-Privilege Permissions & Checksums**: Workflows default to `contents: read` (elevating to `contents: write` only on the release publish job), verify zero forbidden MinGW DLL imports, and publish `SHA256SUMS.txt`.
 
-### Configuring the 3DxWare SDK Secret for GitHub Actions
+### Zero-SDK CI Builds
 
-Because the 3Dconnexion 3DxWare SDK is proprietary and not redistributed in this repository, provide the minimal SDK files (`inc/` and `lib/x64/TDxNavLib.lib`) as a base64-encoded zip in the repository secret **`TDXWARE_SDK_ZIP_B64`**:
-
-```powershell
-# Package only inc/ and lib/x64/TDxNavLib.lib into a minimal zip and copy base64 to clipboard
-$stage = Join-Path $env:TEMP "tdx_sdk_stage"
-Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Path "$stage\lib\x64" -Force | Out-Null
-Copy-Item "E:\temp\spacemouse\3DxWareSDK\inc" "$stage\inc" -Recurse
-Copy-Item "E:\temp\spacemouse\3DxWareSDK\lib\x64\TDxNavLib.lib" "$stage\lib\x64\"
-Compress-Archive -Path "$stage\*" -DestinationPath "$env:TEMP\tdxware_sdk.zip" -Force
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\tdxware_sdk.zip")) | Set-Clipboard
-```
-
-Then add `TDXWARE_SDK_ZIP_B64` under **Settings -> Secrets and variables -> Actions -> New repository secret**. (Without this secret, CI still runs `depsguard` and `test_camera_math` on every push/PR.)
+`bambuscan_6dof.dll` loads `TDxNavLib.dll` dynamically at runtime via `LoadLibraryW` + `GetProcAddress` ([src/navlib_abi.h](src/navlib_abi.h)), so GitHub Actions builds and releases completely standalone with **no proprietary SDK files and no repository secrets**.
 
 ### Semantic Versioning & Releases (starting at `0.0.1`)
 
@@ -118,7 +116,8 @@ Then add `TDXWARE_SDK_ZIP_B64` under **Settings -> Secrets and variables -> Acti
 
 - `src/dll_main.cpp` — Loader-lock-safe `DllMain`, worker thread, config loader, focus monitor, and unload/selftest events.
 - `src/renderer_bridge.{h,cpp}` — `SceneRenderer.dll` / `QtGlRenderer.dll` / `userinterface_b.dll` symbol resolution, `Viewer::Frame` vtable & IAT hooks, `DpiAwareQtGlRenderer` support, and atomic render-thread camera application.
-- `src/navlib_controller.{h,cpp}` — `TDx::SpaceMouse::Navigation3D::CNavigation3D` implementation, free-camera 6-DoF transaction commit, and live self-test.
+- `src/navlib_abi.h` — Clean-room C ABI declarations and runtime `LoadLibraryW("TDxNavLib.dll")` loader (zero SDK build dependency).
+- `src/navlib_controller.{h,cpp}` — Direct NavLib `NlCreate` / property accessor implementation, free-camera 6-DoF transaction commit, and live self-test.
 - `src/camera_math.{h,cpp}` — Quaternion/basis conversion matching `SceneRenderer.dll`, ortho/perspective <-> NavLib transforms, and ray-AABB hit-testing.
 - `src/loader/loader.cpp` — `bambuscan_6dof.exe` injector/lifecycle CLI (`--auto`, `--launch`, `--attach`, `--unload`, `--selftest`, `--status`).
 - `tests/test_camera_math.cpp` — Standalone C++17 unit tests for camera math and 6-DoF round-trips.

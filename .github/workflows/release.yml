@@ -114,30 +114,6 @@ jobs:
           fi
           echo "Resolved release version: ${version} (${tag})"
 
-      - name: Unpack 3DxWare SDK from secret
-        env:
-          SDK_B64: ${{ secrets.TDXWARE_SDK_ZIP_B64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "$SDK_B64" ]; then
-            echo "ERROR: TDXWARE_SDK_ZIP_B64 repository secret is required to build releases." >&2
-            exit 1
-          fi
-          mkdir -p /tmp/tdxware_sdk_raw /tmp/tdxware_sdk
-          printf '%s' "$SDK_B64" | base64 -d > /tmp/tdxware_sdk.zip
-          unzip -q /tmp/tdxware_sdk.zip -d /tmp/tdxware_sdk_raw
-          rm -f /tmp/tdxware_sdk.zip
-          if [ -f /tmp/tdxware_sdk_raw/inc/SpaceMouse/CNavigation3D.hpp ]; then
-            mv /tmp/tdxware_sdk_raw/* /tmp/tdxware_sdk/
-          else
-            sdk_root=$(find /tmp/tdxware_sdk_raw -maxdepth 3 -path '*/inc/SpaceMouse/CNavigation3D.hpp' -exec dirname {} \; | head -n 1)
-            sdk_root=$(dirname "$(dirname "$sdk_root")")
-            mv "$sdk_root"/* /tmp/tdxware_sdk/
-          fi
-          test -f /tmp/tdxware_sdk/inc/SpaceMouse/CNavigation3D.hpp
-          test -f /tmp/tdxware_sdk/lib/x64/TDxNavLib.lib
-
       - name: Build Windows x64 binaries, run unit tests, and audit DLL imports
         shell: bash
         run: |
@@ -145,10 +121,8 @@ jobs:
           docker build -t bambuscan-6dof-build container
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/src" \
-            -v "/tmp/tdxware_sdk:/sdk:ro" \
             bambuscan-6dof-build \
             bash /src/scripts/container-build.sh
-          rm -rf /tmp/tdxware_sdk /tmp/tdxware_sdk_raw
 
       - name: Package release archive and SHA256SUMS
         env:

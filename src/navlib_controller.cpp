@@ -3,18 +3,15 @@
 #include "common/log.h"
 #include "common/win_util.h"
 
-#include <V3DCMD.h>
-#include <navlib/navlib_error.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace bambu6dof {
 
 namespace {
 
-[[maybe_unused]] const void* kSuppressV3dCmdUnused = &v3DCMDCvsId;
 constexpr double kPi = 3.14159265358979323846;
 
 Mat4 ToMat4(const navlib::matrix_t& m) {
@@ -47,13 +44,298 @@ Quat AxisAngleQuat(Vec3 axis, double rad) {
   return {axis.x * s, axis.y * s, axis.z * s, std::cos(half)};
 }
 
-}  // namespace
+NavlibController* Self(navlib::param_t p) {
+  return reinterpret_cast<NavlibController*>(static_cast<uintptr_t>(p));
+}
 
-NavlibController::NavlibController()
-    : Base(true /* multiThreaded */, false /* columnVectors = row vectors */) {}
+// ---- C-ABI property trampolines for TDxNavLib.dll -------------------------
+
+long __cdecl GetCoordSysCb(navlib::param_t p, navlib::property_t,
+                           navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::matrix_type;
+  return Self(p)->GetCoordinateSystem(v->matrix);
+}
+
+long __cdecl GetFrontViewCb(navlib::param_t p, navlib::property_t,
+                            navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::matrix_type;
+  return Self(p)->GetFrontView(v->matrix);
+}
+
+long __cdecl GetCamMatCb(navlib::param_t p, navlib::property_t,
+                         navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::matrix_type;
+  return Self(p)->GetCameraMatrix(v->matrix);
+}
+
+long __cdecl SetCamMatCb(navlib::param_t p, navlib::property_t,
+                         const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetCameraMatrix(v->matrix);
+}
+
+long __cdecl GetCamTargetCb(navlib::param_t p, navlib::property_t,
+                            navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::point_type;
+  return Self(p)->GetCameraTarget(v->point);
+}
+
+long __cdecl SetCamTargetCb(navlib::param_t p, navlib::property_t,
+                            const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetCameraTarget(v->point);
+}
+
+long __cdecl GetPtrPosCb(navlib::param_t p, navlib::property_t,
+                         navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::point_type;
+  return Self(p)->GetPointerPosition(v->point);
+}
+
+long __cdecl SetPtrPosCb(navlib::param_t p, navlib::property_t,
+                         const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetPointerPosition(v->point);
+}
+
+long __cdecl GetConstPlaneCb(navlib::param_t p, navlib::property_t,
+                             navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::plane_type;
+  return Self(p)->GetViewConstructionPlane(v->plane);
+}
+
+long __cdecl GetViewExtCb(navlib::param_t p, navlib::property_t,
+                          navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::box_type;
+  return Self(p)->GetViewExtents(v->box);
+}
+
+long __cdecl SetViewExtCb(navlib::param_t p, navlib::property_t,
+                          const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetViewExtents(v->box);
+}
+
+long __cdecl GetFocusDistCb(navlib::param_t p, navlib::property_t,
+                            navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::double_type;
+  return Self(p)->GetViewFocusDistance(v->d);
+}
+
+long __cdecl GetViewFovCb(navlib::param_t p, navlib::property_t,
+                          navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::double_type;
+  return Self(p)->GetViewFOV(v->d);
+}
+
+long __cdecl SetViewFovCb(navlib::param_t p, navlib::property_t,
+                          const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetViewFOV(v->d);
+}
+
+long __cdecl GetViewFrustumCb(navlib::param_t p, navlib::property_t,
+                              navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::frustum_type;
+  return Self(p)->GetViewFrustum(v->frustum);
+}
+
+long __cdecl SetViewFrustumCb(navlib::param_t p, navlib::property_t,
+                              const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetViewFrustum(v->frustum);
+}
+
+long __cdecl GetIsPerspCb(navlib::param_t p, navlib::property_t,
+                          navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::bool_type;
+  return Self(p)->GetIsViewPerspective(v->b);
+}
+
+long __cdecl GetIsRotCb(navlib::param_t p, navlib::property_t,
+                        navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::bool_type;
+  return Self(p)->GetIsViewRotatable(v->b);
+}
+
+long __cdecl GetModelExtCb(navlib::param_t p, navlib::property_t,
+                           navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::box_type;
+  return Self(p)->GetModelExtents(v->box);
+}
+
+long __cdecl GetSelExtCb(navlib::param_t p, navlib::property_t,
+                         navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::box_type;
+  return Self(p)->GetSelectionExtents(v->box);
+}
+
+long __cdecl GetSelMatCb(navlib::param_t p, navlib::property_t,
+                         navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::matrix_type;
+  return Self(p)->GetSelectionTransform(v->matrix);
+}
+
+long __cdecl SetSelMatCb(navlib::param_t p, navlib::property_t,
+                         const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetSelectionTransform(v->matrix);
+}
+
+long __cdecl GetSelEmptyCb(navlib::param_t p, navlib::property_t,
+                           navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::bool_type;
+  return Self(p)->GetIsSelectionEmpty(v->b);
+}
+
+long __cdecl GetUnitsCb(navlib::param_t p, navlib::property_t,
+                        navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::double_type;
+  return Self(p)->GetUnitsToMeters(v->d);
+}
+
+long __cdecl GetFloorCb(navlib::param_t p, navlib::property_t,
+                        navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::plane_type;
+  return Self(p)->GetFloorPlane(v->plane);
+}
+
+long __cdecl GetHitLookAtCb(navlib::param_t p, navlib::property_t,
+                            navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::point_type;
+  return Self(p)->GetHitLookAt(v->point);
+}
+
+long __cdecl SetHitApertureCb(navlib::param_t p, navlib::property_t,
+                              const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetHitAperture(v->d);
+}
+
+long __cdecl SetHitDirCb(navlib::param_t p, navlib::property_t,
+                         const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetHitDirection(v->vector);
+}
+
+long __cdecl SetHitFromCb(navlib::param_t p, navlib::property_t,
+                          const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetHitLookFrom(v->point);
+}
+
+long __cdecl SetHitSelOnlyCb(navlib::param_t p, navlib::property_t,
+                             const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetHitSelectionOnly(v->b != 0);
+}
+
+long __cdecl GetPivotPosCb(navlib::param_t p, navlib::property_t,
+                           navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::point_type;
+  return Self(p)->GetPivotPosition(v->point);
+}
+
+long __cdecl SetPivotPosCb(navlib::param_t p, navlib::property_t,
+                           const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetPivotPosition(v->point);
+}
+
+long __cdecl GetPivotUserCb(navlib::param_t p, navlib::property_t,
+                            navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::bool_type;
+  return Self(p)->IsUserPivot(v->b);
+}
+
+long __cdecl GetPivotVisCb(navlib::param_t p, navlib::property_t,
+                           navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  v->type = navlib::bool_type;
+  return Self(p)->GetPivotVisible(v->b);
+}
+
+long __cdecl SetPivotVisCb(navlib::param_t p, navlib::property_t,
+                           const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetPivotVisible(v->b != 0);
+}
+
+long __cdecl SetTransactionCb(navlib::param_t p, navlib::property_t,
+                              const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetTransaction(v->l);
+}
+
+long __cdecl SetMotionCb(navlib::param_t p, navlib::property_t,
+                         const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetMotionFlag(v->b != 0);
+}
+
+long __cdecl SetActiveCmdCb(navlib::param_t p, navlib::property_t,
+                            const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  std::string cmd;
+  if (v->type == navlib::cstr_type && v->cstr_.p) {
+    cmd.assign(v->cstr_.p);
+  } else if (v->type == navlib::string_type && v->string.p) {
+    cmd.assign(v->string.p);
+  }
+  return Self(p)->SetActiveCommand(std::move(cmd));
+}
+
+long __cdecl SetSettingsChangedCb(navlib::param_t p, navlib::property_t,
+                                  const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetSettingsChanged(v->l);
+}
+
+long __cdecl SetKeyPressCb(navlib::param_t p, navlib::property_t,
+                           const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetKeyPress(v->l);
+}
+
+long __cdecl SetKeyReleaseCb(navlib::param_t p, navlib::property_t,
+                             const navlib::value_t* v) {
+  if (!v) return navlib::make_result_code(navlib::navlib_errc::invalid_argument);
+  return Self(p)->SetKeyRelease(v->l);
+}
+
+}  // namespace
 
 NavlibController::~NavlibController() {
   Shutdown();
+}
+
+long NavlibController::Write(navlib::property_t prop,
+                             const navlib::value_t& val) {
+  if (handle_ == navlib::kInvalidHandle || !rt_.writeValue) {
+    return navlib::make_result_code(navlib::navlib_errc::invalid_operation);
+  }
+  return rt_.writeValue(handle_, prop, &val);
 }
 
 bool NavlibController::Initialize(const BridgeConfig& cfg) {
@@ -62,21 +344,76 @@ bool NavlibController::Initialize(const BridgeConfig& cfg) {
     return true;
   }
 
-  PutProfileHint(cfg_.profileHint);
-  std::error_code ec;
-  EnableNavigation(true, ec);
-  if (ec) {
-    LOG_ERR("NavLib EnableNavigation failed: %s (0x%x)", ec.message().c_str(),
-            static_cast<unsigned>(ec.value()));
+  if (!rt_.Load()) {
+    LOG_ERR(
+        "Failed to load TDxNavLib.dll (is 3Dconnexion 3DxWare driver "
+        "installed?)");
+    return false;
+  }
+
+  const navlib::param_t cookie =
+      static_cast<navlib::param_t>(reinterpret_cast<uintptr_t>(this));
+  const navlib::accessor_t accessors[] = {
+      {navlib::commands_activeCommand_k, nullptr, &SetActiveCmdCb, cookie},
+      {navlib::events_keyPress_k, nullptr, &SetKeyPressCb, cookie},
+      {navlib::events_keyRelease_k, nullptr, &SetKeyReleaseCb, cookie},
+      {navlib::settings_changed_k, nullptr, &SetSettingsChangedCb, cookie},
+
+      {navlib::coordinate_system_k, &GetCoordSysCb, nullptr, cookie},
+      {navlib::views_front_k, &GetFrontViewCb, nullptr, cookie},
+
+      {navlib::motion_k, nullptr, &SetMotionCb, cookie},
+      {navlib::transaction_k, nullptr, &SetTransactionCb, cookie},
+
+      {navlib::view_affine_k, &GetCamMatCb, &SetCamMatCb, cookie},
+      {navlib::view_constructionPlane_k, &GetConstPlaneCb, nullptr, cookie},
+      {navlib::view_extents_k, &GetViewExtCb, &SetViewExtCb, cookie},
+      {navlib::view_focusDistance_k, &GetFocusDistCb, nullptr, cookie},
+      {navlib::view_fov_k, &GetViewFovCb, &SetViewFovCb, cookie},
+      {navlib::view_frustum_k, &GetViewFrustumCb, &SetViewFrustumCb, cookie},
+      {navlib::view_perspective_k, &GetIsPerspCb, nullptr, cookie},
+      {navlib::view_target_k, &GetCamTargetCb, &SetCamTargetCb, cookie},
+      {navlib::view_rotatable_k, &GetIsRotCb, nullptr, cookie},
+      {navlib::pointer_position_k, &GetPtrPosCb, &SetPtrPosCb, cookie},
+
+      {navlib::pivot_position_k, &GetPivotPosCb, &SetPivotPosCb, cookie},
+      {navlib::pivot_user_k, &GetPivotUserCb, nullptr, cookie},
+      {navlib::pivot_visible_k, &GetPivotVisCb, &SetPivotVisCb, cookie},
+
+      {navlib::hit_lookfrom_k, nullptr, &SetHitFromCb, cookie},
+      {navlib::hit_direction_k, nullptr, &SetHitDirCb, cookie},
+      {navlib::hit_aperture_k, nullptr, &SetHitApertureCb, cookie},
+      {navlib::hit_lookat_k, &GetHitLookAtCb, nullptr, cookie},
+      {navlib::hit_selectionOnly_k, nullptr, &SetHitSelOnlyCb, cookie},
+
+      {navlib::model_extents_k, &GetModelExtCb, nullptr, cookie},
+      {navlib::selection_empty_k, &GetSelEmptyCb, nullptr, cookie},
+      {navlib::selection_extents_k, &GetSelExtCb, nullptr, cookie},
+      {navlib::selection_affine_k, &GetSelMatCb, &SetSelMatCb, cookie},
+      {navlib::model_unitsToMeters_k, &GetUnitsCb, nullptr, cookie},
+      {navlib::model_floorPlane_k, &GetFloorCb, nullptr, cookie},
+  };
+
+  navlib::nlCreateOptions_t opts{};
+  opts.size = sizeof(navlib::nlCreateOptions_t);
+  opts.bMultiThreaded = true;
+  opts.options = navlib::none;  // row-vector / row-major matrices
+
+  const long rc = rt_.create(&handle_, cfg_.profileHint.c_str(), accessors,
+                             std::size(accessors), &opts);
+  if (rc != 0 || handle_ == navlib::kInvalidHandle) {
+    LOG_ERR("NavLib NlCreate failed: rc=0x%lx", static_cast<unsigned long>(rc));
+    handle_ = navlib::kInvalidHandle;
+    rt_.Unload();
     return false;
   }
 
   initialized_ = true;
-  LOG_INF("NavLib enabled (profile=\"%s\", allow_roll=%d)",
+  LOG_INF("NavLib enabled via runtime TDxNavLib.dll (profile=\"%s\", allow_roll=%d)",
           cfg_.profileHint.c_str(), cfg_.allowRoll ? 1 : 0);
 
   if (!cfg_.allowRoll) {
-    navlib::value v{};
+    navlib::value_t v{};
     v.type = navlib::bool_type;
     v.b = 1;
     Write("settings.LockHorizon", v);
@@ -90,25 +427,52 @@ bool NavlibController::Initialize(const BridgeConfig& cfg) {
 }
 
 void NavlibController::ExportDefaultCommands() {
-  try {
-    using TDx::SpaceMouse::CCommand;
-    using TDx::SpaceMouse::CCommandSet;
-    CCommandSet cmdSet("Default", "Bambu Scan 6DOF");
-    cmdSet.push_back(CCommand("V3DCMD_VIEW_FIT", "Best View / Fit"));
-    AddCommandSet(cmdSet);
-    PutActiveCommands("Default");
-  } catch (const std::exception& e) {
-    LOG_WRN("ExportDefaultCommands exception: %s", e.what());
+  static navlib::SiActionNodeEx_t fitNode{
+      sizeof(navlib::SiActionNodeEx_t),
+      navlib::SI_ACTION_NODE,
+      nullptr,
+      nullptr,
+      "V3DCMD_VIEW_FIT",
+      "Best View / Fit",
+      "Fit model to view",
+  };
+  static navlib::SiActionNodeEx_t rootNode{
+      sizeof(navlib::SiActionNodeEx_t),
+      navlib::SI_ACTIONSET_NODE,
+      nullptr,
+      &fitNode,
+      "Default",
+      "Bambu Scan 6DOF",
+      nullptr,
+  };
+
+  navlib::value_t treeVal{};
+  treeVal.type = navlib::actionnodeexptr_type;
+  treeVal.pnode = &rootNode;
+  Write(navlib::commands_tree_k, treeVal);
+
+  static char setId[] = "Default";
+  navlib::value_t setVal{};
+  setVal.type = navlib::cstr_type;
+  setVal.cstr_ = {setId, sizeof(setId) - 1};
+  if (Write(navlib::commands_activeSet_k, setVal) != 0) {
+    setVal.type = navlib::string_type;
+    setVal.string = {setId, sizeof(setId)};
+    Write(navlib::commands_activeSet_k, setVal);
   }
 }
 
 void NavlibController::Shutdown() {
   if (!initialized_) {
+    rt_.Unload();
     return;
   }
   SetForegroundFocus(false);
-  std::error_code ec;
-  EnableNavigation(false, ec);
+  if (handle_ != navlib::kInvalidHandle && rt_.close) {
+    rt_.close(handle_);
+    handle_ = navlib::kInvalidHandle;
+  }
+  rt_.Unload();
   initialized_ = false;
   LOG_INF("NavLib disabled");
 }
@@ -122,7 +486,7 @@ void NavlibController::SetForegroundFocus(bool focused) {
   }
   lastFocused_ = focused;
 
-  navlib::value v{};
+  navlib::value_t v{};
   v.type = navlib::bool_type;
   v.b = (focused && cfg_.enabled) ? 1 : 0;
   const long rcActive = Write(navlib::active_k, v);
@@ -158,24 +522,24 @@ long NavlibController::GetCoordinateSystem(navlib::matrix_t& matrix) const {
   //   App +X -> NavLib +X
   //   App +Y -> NavLib -Z (into screen)
   //   App +Z -> NavLib +Y (up)
-  const navlib::matrix_t cs = {
+  const navlib::matrix_t cs = {{
       1.0,  0.0,  0.0, 0.0,
       0.0,  0.0, -1.0, 0.0,
       0.0,  1.0,  0.0, 0.0,
       0.0,  0.0,  0.0, 1.0,
-  };
+  }};
   matrix = cs;
   return 0;
 }
 
 long NavlibController::GetFrontView(navlib::matrix_t& matrix) const {
   // Inverse of GetCoordinateSystem: camera looking along +Y with +Z up.
-  const navlib::matrix_t front = {
+  const navlib::matrix_t front = {{
       1.0,  0.0, 0.0, 0.0,
       0.0,  0.0, 1.0, 0.0,
       0.0, -1.0, 0.0, 0.0,
       0.0,  0.0, 0.0, 1.0,
-  };
+  }};
   matrix = front;
   return 0;
 }
@@ -355,7 +719,7 @@ long NavlibController::SetViewFrustum(const navlib::frustum_t& frustum) {
 long NavlibController::GetModelExtents(navlib::box_t& extents) const {
   const CameraSnapshot snap = GetEffectiveSnapshot();
   if (!snap.valid || !snap.modelBBox.valid) {
-    extents = {-50.0, -50.0, -50.0, 50.0, 50.0, 50.0};
+    extents = {{-50.0, -50.0, -50.0}, {50.0, 50.0, 50.0}};
     return 0;
   }
   extents.min = {snap.modelBBox.min.x, snap.modelBBox.min.y, snap.modelBBox.min.z};
@@ -537,10 +901,6 @@ void NavlibController::CommitTransactionLocked() {
     pose.ortho = NavLibToOrtho(mat, extPtr, snap.viewW, snap.viewH,
                                depthOffset_, snap.ortho);
 
-    if (!cfg_.allowRoll) {
-      // Optionally keep roll disabled if user requested horizon lock via INI.
-    }
-
     committedIsPersp_ = false;
     committedOrtho_ = pose.ortho;
   } else {
@@ -564,11 +924,11 @@ void NavlibController::CommitTransactionLocked() {
   txHasFov_ = false;
 
   const uint64_t n = txCount_.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (n <= 5 || (n % 120) == 0) {
+  if (n <= 5 || (n % 200) == 0) {
     if (!pose.isPerspective) {
       LOG_DBG(
-          "commit #%llu ortho scale=%.4f t=(%.2f, %.2f, %.2f) "
-          "q=(%.4f, %.4f, %.4f, %.4f)",
+          "commit #%llu ortho scale=%.4f t=(%.2f, %.2f, %.2f) q=(%.4f, %.4f, "
+          "%.4f, %.4f)",
           static_cast<unsigned long long>(n), pose.ortho.scale,
           pose.ortho.translate.x, pose.ortho.translate.y,
           pose.ortho.translate.z, pose.ortho.rotate.x, pose.ortho.rotate.y,
@@ -589,7 +949,7 @@ void NavlibController::CommitTransactionLocked() {
 long NavlibController::SetActiveCommand(std::string commandId) {
   LOG_INF("NavLib command: \"%s\"", commandId.c_str());
   if (commandId == "V3DCMD_VIEW_FIT" ||
-      commandId == std::to_string(V3DCMD_VIEW_FIT)) {
+      commandId == std::to_string(navlib::kV3dCmdViewFit)) {
     RendererBridge::Get().RequestBestView(0.9f);
     return 0;
   }
@@ -663,8 +1023,6 @@ bool NavlibController::RunSimultaneous6DofSelfTest() {
   constexpr int kFrames = 90;
   for (int i = 1; i <= kFrames; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(kFrames);
-    // Smooth bump 0 -> 1 -> 0 so we test full simultaneous 6DOF excursion and
-    // return smoothly to baseline.
     const double s = std::sin(kPi * t);
 
     const double yaw = (20.0 * kPi / 180.0) * s;

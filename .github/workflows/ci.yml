@@ -62,31 +62,10 @@ jobs:
           "$bin" --version || true
           "$bin" scan
 
-  unit-tests:
-    name: Camera math unit tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-
-      - name: Build and run test_camera_math
-        shell: bash
-        run: |
-          set -euo pipefail
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror \
-            -Isrc \
-            tests/test_camera_math.cpp \
-            src/camera_math.cpp \
-            -o /tmp/test_camera_math
-          /tmp/test_camera_math
-
-  build:
-    name: Cross-compile Windows x64 (container)
+  build-and-test:
+    name: Cross-compile Windows x64 + unit tests + import audit
     needs:
       - depsguard
-      - unit-tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -94,56 +73,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check for 3DxWare SDK secret
-        id: sdk_check
-        env:
-          SDK_B64: ${{ secrets.TDXWARE_SDK_ZIP_B64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "$SDK_B64" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::TDXWARE_SDK_ZIP_B64 secret is not configured; skipping Windows DLL/EXE cross-build."
-          fi
-
-      - name: Unpack 3DxWare SDK
-        if: steps.sdk_check.outputs.available == 'true'
-        env:
-          SDK_B64: ${{ secrets.TDXWARE_SDK_ZIP_B64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/tdxware_sdk_raw /tmp/tdxware_sdk
-          printf '%s' "$SDK_B64" | base64 -d > /tmp/tdxware_sdk.zip
-          unzip -q /tmp/tdxware_sdk.zip -d /tmp/tdxware_sdk_raw
-          rm -f /tmp/tdxware_sdk.zip
-          if [ -f /tmp/tdxware_sdk_raw/inc/SpaceMouse/CNavigation3D.hpp ]; then
-            mv /tmp/tdxware_sdk_raw/* /tmp/tdxware_sdk/
-          else
-            sdk_root=$(find /tmp/tdxware_sdk_raw -maxdepth 3 -path '*/inc/SpaceMouse/CNavigation3D.hpp' -exec dirname {} \; | head -n 1)
-            sdk_root=$(dirname "$(dirname "$sdk_root")")
-            mv "$sdk_root"/* /tmp/tdxware_sdk/
-          fi
-          test -f /tmp/tdxware_sdk/inc/SpaceMouse/CNavigation3D.hpp
-          test -f /tmp/tdxware_sdk/lib/x64/TDxNavLib.lib
-
       - name: Build container image and compile Windows x64 binaries
-        if: steps.sdk_check.outputs.available == 'true'
         shell: bash
         run: |
           set -euo pipefail
           docker build -t bambuscan-6dof-build container
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/src" \
-            -v "/tmp/tdxware_sdk:/sdk:ro" \
             bambuscan-6dof-build \
             bash /src/scripts/container-build.sh
-          rm -rf /tmp/tdxware_sdk /tmp/tdxware_sdk_raw
 
       - name: Stage build artifacts and checksums
-        if: steps.sdk_check.outputs.available == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +93,6 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload CI build artifact
-        if: steps.sdk_check.outputs.available == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bambuscan_6dof-win64

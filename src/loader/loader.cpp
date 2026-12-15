@@ -203,13 +203,57 @@ void PrintUsage() {
       L"  bambuscan_6dof.exe --status [pid|name] [--dll <path>]\n");
 }
 
+std::wstring TrimAndUnquote(const std::wstring& s) {
+  size_t a = 0;
+  while (a < s.size() && std::iswspace(s[a])) ++a;
+  size_t b = s.size();
+  while (b > a && std::iswspace(s[b - 1])) --b;
+  if (b - a >= 2 && s[a] == L'"' && s[b - 1] == L'"') {
+    ++a;
+    --b;
+  }
+  return s.substr(a, b - a);
+}
+
+std::wstring ResolveConfiguredExePath(const std::wstring& selfDir) {
+  std::wstring exe = kDefaultExe;
+
+  const std::wstring iniPath = selfDir + L"\\bambuscan_6dof.ini";
+  if (std::filesystem::exists(iniPath)) {
+    std::wstring buf(4096, L'\0');
+    const DWORD n = GetPrivateProfileStringW(
+        L"bambuscan_6dof", L"exe_path", L"", buf.data(),
+        static_cast<DWORD>(buf.size()), iniPath.c_str());
+    if (n > 0) {
+      buf.resize(n);
+      const std::wstring trimmed = TrimAndUnquote(buf);
+      if (!trimmed.empty()) {
+        exe = trimmed;
+      }
+    }
+  }
+
+  std::wstring envBuf(4096, L'\0');
+  const DWORD envLen = GetEnvironmentVariableW(
+      L"BAMBUSCAN_EXE", envBuf.data(), static_cast<DWORD>(envBuf.size()));
+  if (envLen > 0 && envLen < envBuf.size()) {
+    envBuf.resize(envLen);
+    const std::wstring trimmed = TrimAndUnquote(envBuf);
+    if (!trimmed.empty()) {
+      exe = trimmed;
+    }
+  }
+  return exe;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   const std::wstring selfDir = bambu6dof::GetModuleDirectory(nullptr);
   std::wstring mode = L"--auto";
   std::wstring target = kDefaultProcess;
-  std::wstring exePath = kDefaultExe;
+  bool targetSpecified = false;
+  std::wstring exePath = ResolveConfiguredExePath(selfDir);
   std::wstring dllPath = selfDir + L"\\" + kDefaultDllName;
 
   for (int i = 1; i < argc; ++i) {
@@ -223,15 +267,24 @@ int wmain(int argc, wchar_t** argv) {
       mode = arg;
       if (i + 1 < argc && argv[i + 1][0] != L'-') {
         target = argv[++i];
+        targetSpecified = true;
       }
     } else if (arg == L"--exe" && i + 1 < argc) {
-      exePath = argv[++i];
+      exePath = TrimAndUnquote(argv[++i]);
     } else if (arg == L"--dll" && i + 1 < argc) {
       dllPath = argv[++i];
     } else {
       std::fwprintf(stderr, L"Unknown argument: %ls\n", arg.c_str());
       PrintUsage();
       return 2;
+    }
+  }
+
+  if (!targetSpecified && !exePath.empty()) {
+    const std::wstring exeName =
+        std::filesystem::path(exePath).filename().wstring();
+    if (!exeName.empty()) {
+      target = exeName;
     }
   }
 

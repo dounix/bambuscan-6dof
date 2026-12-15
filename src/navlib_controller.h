@@ -1,9 +1,8 @@
 #pragma once
 
 #include "camera_math.h"
+#include "navlib_abi.h"
 #include "renderer_bridge.h"
-
-#include <SpaceMouse/CNavigation3D.hpp>
 
 #include <atomic>
 #include <mutex>
@@ -19,13 +18,10 @@ struct BridgeConfig {
   std::string profileHint = "Bambu Scan";
 };
 
-class NavlibController final
-    : public TDx::SpaceMouse::Navigation3D::CNavigation3D {
-  using Base = TDx::SpaceMouse::Navigation3D::CNavigation3D;
-
+class NavlibController final {
  public:
-  NavlibController();
-  ~NavlibController() override;
+  NavlibController() = default;
+  ~NavlibController();
 
   bool Initialize(const BridgeConfig& cfg);
   void Shutdown();
@@ -38,68 +34,64 @@ class NavlibController final
   // simultaneous changes across all 6 DOFs. Returns true on pass.
   bool RunSimultaneous6DofSelfTest();
 
- protected:
-  // ISpace3D
-  long GetCoordinateSystem(navlib::matrix_t& matrix) const override;
-  long GetFrontView(navlib::matrix_t& matrix) const override;
+  // NavLib property callbacks (invoked via C-ABI trampolines)
+  long GetCoordinateSystem(navlib::matrix_t& matrix) const;
+  long GetFrontView(navlib::matrix_t& matrix) const;
 
-  // IView
-  long GetCameraMatrix(navlib::matrix_t& matrix) const override;
-  long GetCameraTarget(navlib::point_t& target) const override;
-  long GetPointerPosition(navlib::point_t& position) const override;
-  long GetViewConstructionPlane(navlib::plane_t& plane) const override;
-  long GetViewExtents(navlib::box_t& extents) const override;
-  long GetViewFocusDistance(double& distance) const override;
-  long GetViewFOV(double& fov) const override;
-  long GetViewFrustum(navlib::frustum_t& frustum) const override;
-  long GetIsViewPerspective(navlib::bool_t& perspective) const override;
-  long GetIsViewRotatable(navlib::bool_t& isRotatable) const override;
-  long SetCameraMatrix(const navlib::matrix_t& matrix) override;
-  long SetCameraTarget(const navlib::point_t& target) override;
-  long SetPointerPosition(const navlib::point_t& position) override;
-  long SetViewExtents(const navlib::box_t& extents) override;
-  long SetViewFOV(double fov) override;
-  long SetViewFrustum(const navlib::frustum_t& frustum) override;
+  long GetCameraMatrix(navlib::matrix_t& matrix) const;
+  long GetCameraTarget(navlib::point_t& target) const;
+  long GetPointerPosition(navlib::point_t& position) const;
+  long GetViewConstructionPlane(navlib::plane_t& plane) const;
+  long GetViewExtents(navlib::box_t& extents) const;
+  long GetViewFocusDistance(double& distance) const;
+  long GetViewFOV(double& fov) const;
+  long GetViewFrustum(navlib::frustum_t& frustum) const;
+  long GetIsViewPerspective(navlib::bool_t& perspective) const;
+  long GetIsViewRotatable(navlib::bool_t& isRotatable) const;
+  long SetCameraMatrix(const navlib::matrix_t& matrix);
+  long SetCameraTarget(const navlib::point_t& target);
+  long SetPointerPosition(const navlib::point_t& position);
+  long SetViewExtents(const navlib::box_t& extents);
+  long SetViewFOV(double fov);
+  long SetViewFrustum(const navlib::frustum_t& frustum);
 
-  // IModel
-  long GetModelExtents(navlib::box_t& extents) const override;
-  long GetSelectionExtents(navlib::box_t& extents) const override;
-  long GetSelectionTransform(navlib::matrix_t& transform) const override;
-  long GetIsSelectionEmpty(navlib::bool_t& empty) const override;
-  long SetSelectionTransform(const navlib::matrix_t& matrix) override;
-  long GetUnitsToMeters(double& meters) const override;
-  long GetFloorPlane(navlib::plane_t& floor) const override;
+  long GetModelExtents(navlib::box_t& extents) const;
+  long GetSelectionExtents(navlib::box_t& extents) const;
+  long GetSelectionTransform(navlib::matrix_t& transform) const;
+  long GetIsSelectionEmpty(navlib::bool_t& empty) const;
+  long SetSelectionTransform(const navlib::matrix_t& matrix);
+  long GetUnitsToMeters(double& meters) const;
+  long GetFloorPlane(navlib::plane_t& floor) const;
 
-  // IHit
-  long GetHitLookAt(navlib::point_t& position) const override;
-  long SetHitAperture(double aperture) override;
-  long SetHitDirection(const navlib::vector_t& direction) override;
-  long SetHitLookFrom(const navlib::point_t& eye) override;
-  long SetHitSelectionOnly(bool onlySelection) override;
+  long GetHitLookAt(navlib::point_t& position) const;
+  long SetHitAperture(double aperture);
+  long SetHitDirection(const navlib::vector_t& direction);
+  long SetHitLookFrom(const navlib::point_t& eye);
+  long SetHitSelectionOnly(bool onlySelection);
 
-  // IPivot
-  long GetPivotPosition(navlib::point_t& position) const override;
-  long IsUserPivot(navlib::bool_t& userPivot) const override;
-  long SetPivotPosition(const navlib::point_t& position) override;
-  long GetPivotVisible(navlib::bool_t& visible) const override;
-  long SetPivotVisible(bool visible) override;
+  long GetPivotPosition(navlib::point_t& position) const;
+  long IsUserPivot(navlib::bool_t& userPivot) const;
+  long SetPivotPosition(const navlib::point_t& position);
+  long GetPivotVisible(navlib::bool_t& visible) const;
+  long SetPivotVisible(bool visible);
 
-  // IState
-  long SetTransaction(long transaction) override;
-  long SetMotionFlag(bool motion) override;
+  long SetTransaction(long transaction);
+  long SetMotionFlag(bool motion);
 
-  // IEvents
-  long SetActiveCommand(std::string commandId) override;
-  long SetSettingsChanged(long count) override;
-  long SetKeyPress(long vkey) override;
-  long SetKeyRelease(long vkey) override;
+  long SetActiveCommand(std::string commandId);
+  long SetSettingsChanged(long count);
+  long SetKeyPress(long vkey);
+  long SetKeyRelease(long vkey);
 
  private:
+  long Write(navlib::property_t prop, const navlib::value_t& val);
   CameraSnapshot GetEffectiveSnapshot() const;
   void CommitTransactionLocked();
   void ExportDefaultCommands();
 
   BridgeConfig cfg_{};
+  navlib::Runtime rt_{};
+  navlib::nlHandle_t handle_ = navlib::kInvalidHandle;
   bool initialized_ = false;
   bool lastFocused_ = false;
 
