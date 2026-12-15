@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bambuscan_6dof CXX)
+project(bambuscan_6dof CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +17,7 @@ add_compile_definitions(
   _WIN32_WINNT=0x0A00
   WINVER=0x0A00
 )
-add_compile_options(-Wall -Wextra -Wno-unused-parameter -O2)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-unused-parameter -O2")
 
 set(COMMON_SRC
   src/common/log.cpp
@@ -55,6 +55,7 @@ set_target_properties(bambuscan_6dof PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(bambuscan_loader
   src/loader/loader.cpp
+  src/loader/app.rc
   ${COMMON_SRC}
 )
 target_include_directories(bambuscan_loader PRIVATE src)
