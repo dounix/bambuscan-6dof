@@ -91,7 +91,6 @@ This builds the container image (`bambuscan-6dof-build`), cross-compiles `build\
 ## CI/CD, Supply-Chain Security & Releases
 
 ### Supply-Chain Protections
-- **DepsGuard (`arnica/depsguard`)**: Both [ci.yml](.github/workflows/ci.yml) and [release.yml](.github/workflows/release.yml) run `depsguard scan` on every build and release to audit supply-chain and package-manager hygiene.
 - **Pinned GitHub Actions**: Every `uses:` reference in `.github/workflows/` is pinned to an immutable 40-character commit SHA and enforced in CI.
 - **Dependabot with Cooldown**: [.github/dependabot.yml](.github/dependabot.yml) monitors `github-actions` and `docker` dependencies with a 7-day release cooldown.
 - **Least-Privilege Permissions & Checksums**: Workflows default to `contents: read` (elevating to `contents: write` only on the release publish job), verify zero forbidden MinGW DLL imports, and publish `SHA256SUMS.txt`.
