@@ -161,6 +161,20 @@ bool HookIatEntry(HMODULE mod, const char* dllName, const char* funcName,
   return false;
 }
 
+using QObjInheritsFn = bool(__fastcall*)(const void*, const char*);
+using QAppAllWidgetsFn = void(__fastcall*)(void* qlistOut);
+using QAppActiveWindowFn = void*(__fastcall*)();
+using QWidgetBoolFn = bool(__fastcall*)(const void* widget);
+using QWidgetPtrFn = void*(__fastcall*)(const void* widget);
+using QArrayDataDeallocFn = void(__fastcall*)(void* data, intptr_t objSize,
+                                              intptr_t align);
+
+constexpr UINT_PTR kGuiTimerId = 0x6D0F6D0F;
+
+VOID CALLBACK GuiTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  RendererBridge::Get().OnGuiTimer();
+}
+
 extern "C" void __fastcall ViewerFrameHookProc(void* viewer) {
   RendererBridge::Get().OnViewerFrame(viewer);
 }
@@ -202,58 +216,313 @@ bool RendererBridge::Initialize(const std::atomic<bool>& stopFlag, int waitMs) {
   return true;
 }
 
+void RendererBridge::EnsureGuiTimer(HWND mainHwnd) {
+  if (!mainHwnd || guiTimerInstalled_.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (SetTimer(mainHwnd, kGuiTimerId, 100, &GuiTimerProc) != 0) {
+    guiTimerHwnd_ = mainHwnd;
+    guiTimerInstalled_.store(true, std::memory_order_release);
+    LOG_INF("installed GUI-thread multi-pane timer on hwnd=%p", mainHwnd);
+  }
+}
+
+bool RendererBridge::IsQtGlWidget(const void* widget) const {
+  if (!widget || !IsReadable(widget, sizeof(void*))) {
+    return false;
+  }
+  void* vt = *reinterpret_cast<void* const*>(widget);
+  if (qtglQObjVtable_ && vt == qtglQObjVtable_) {
+    return true;
+  }
+  if (fnQObjInherits_ &&
+      reinterpret_cast<QObjInheritsFn>(fnQObjInherits_)(widget,
+                                                        "sr::QtGlRenderer")) {
+    return true;
+  }
+  return false;
+}
+
+bool RendererBridge::EnsureViewerVtableHooked(void* viewer) {
+  if (!viewer || !IsReadable(viewer, sizeof(void*)) || !fnViewerFrame_) {
+    return false;
+  }
+  void* vt = *reinterpret_cast<void* const*>(viewer);
+  if (!vt) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(hookMutex_);
+  for (const auto& h : hookedVtables_) {
+    if (h.vtable == vt) {
+      return true;
+    }
+  }
+  void** slot = nullptr;
+  void* orig = nullptr;
+  if (HookVtableSlot(vt, fnViewerFrame_,
+                     reinterpret_cast<void*>(&ViewerFrameHookProc), &slot,
+                     &orig)) {
+    hookedVtables_.push_back({vt, slot, orig});
+    return true;
+  }
+  return false;
+}
+
+void RendererBridge::OnGuiTimer() {
+  if (!hooksInstalled_.load(std::memory_order_acquire)) {
+    return;
+  }
+  inGuiTimerCount_.fetch_add(1, std::memory_order_acq_rel);
+
+  if (fnQAppAllWidgets_ && fnQWidgetIsVisible_) {
+    unsigned char qlistBuf[64]{};
+    reinterpret_cast<QAppAllWidgetsFn>(fnQAppAllWidgets_)(qlistBuf);
+    auto* header = reinterpret_cast<uintptr_t*>(qlistBuf);
+    void* arrayData = reinterpret_cast<void*>(header[0]);
+    auto* elements = reinterpret_cast<uint8_t*>(header[1]);
+    const auto count = static_cast<intptr_t>(header[2]);
+
+    void* activeWin =
+        fnQAppActiveWindow_
+            ? reinterpret_cast<QAppActiveWindowFn>(fnQAppActiveWindow_)()
+            : nullptr;
+
+    struct Candidate {
+      void* widget = nullptr;
+      void* viewer = nullptr;
+      int w = 0;
+      int h = 0;
+      int area = 0;
+      bool hasModel = false;
+      bool inActiveWin = false;
+      void* model = nullptr;
+    };
+    std::vector<Candidate> visible;
+    void* hoveredViewer = nullptr;
+
+    if (elements && count > 0 && count < 200000) {
+      // 1. Find all visible QtGlRenderer panes (and ensure any subclass vtable
+      //    such as DpiAwareQtGlRenderer is hooked) + find hovered widget.
+      for (intptr_t i = 0; i < count; ++i) {
+        void* widget = nullptr;
+        std::memcpy(&widget, elements + i * sizeof(void*), sizeof(widget));
+        if (!widget || !IsReadable(widget, sizeof(void*))) {
+          continue;
+        }
+
+        // Check hover (walks up parentWidget() so child overlays inside a
+        // Merge pane still resolve to their enclosing QtGlRenderer pane).
+        if (!hoveredViewer && fnQWidgetUnderMouse_ &&
+            reinterpret_cast<QWidgetBoolFn>(fnQWidgetUnderMouse_)(widget)) {
+          void* p = widget;
+          for (int depth = 0; depth < 16 && p; ++depth) {
+            if (IsQtGlWidget(p) &&
+                reinterpret_cast<QWidgetBoolFn>(fnQWidgetIsVisible_)(p)) {
+              void* v = static_cast<uint8_t*>(p) + offsets_.qtglViewerOffset;
+              if (IsQtGlViewer(v)) {
+                hoveredViewer = v;
+              }
+              break;
+            }
+            p = fnQWidgetParent_
+                    ? reinterpret_cast<QWidgetPtrFn>(fnQWidgetParent_)(p)
+                    : nullptr;
+          }
+        }
+
+        if (!IsQtGlWidget(widget)) {
+          continue;
+        }
+        if (!reinterpret_cast<QWidgetBoolFn>(fnQWidgetIsVisible_)(widget)) {
+          continue;
+        }
+        void* viewer =
+            static_cast<uint8_t*>(widget) + offsets_.qtglViewerOffset;
+        if (!IsQtGlViewer(viewer)) {
+          continue;
+        }
+        EnsureViewerVtableHooked(viewer);
+
+        int32_t vp[4]{};
+        reinterpret_cast<ViewerGetViewPortFn>(fnViewerGetViewPort_)(viewer, vp);
+        if (vp[2] < 100 || vp[3] < 100 || vp[2] > 16384 || vp[3] > 16384) {
+          continue;
+        }
+        void* cam = *reinterpret_cast<void* const*>(
+            static_cast<const uint8_t*>(viewer) + offsets_.viewerCameraOffset);
+        if (!IsOrthoCamera(cam) && !IsPerspCamera(cam)) {
+          continue;
+        }
+        void* model = *reinterpret_cast<void* const*>(
+            static_cast<const uint8_t*>(viewer) + offsets_.viewerModelOffset);
+        void* topWin =
+            fnQWidgetWindow_
+                ? reinterpret_cast<QWidgetPtrFn>(fnQWidgetWindow_)(widget)
+                : nullptr;
+
+        Candidate cand{};
+        cand.widget = widget;
+        cand.viewer = viewer;
+        cand.w = vp[2];
+        cand.h = vp[3];
+        cand.area = vp[2] * vp[3];
+        cand.hasModel = (model != nullptr);
+        cand.inActiveWin = (activeWin != nullptr && topWin == activeWin);
+        cand.model = model;
+        visible.push_back(cand);
+      }
+    }
+
+    // Free Qt6 QList<QWidget*> buffer cleanly (zero leak).
+    if (arrayData && fnQArrayDataDeallocate_) {
+      if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(arrayData)) ==
+          0) {
+        reinterpret_cast<QArrayDataDeallocFn>(fnQArrayDataDeallocate_)(
+            arrayData, sizeof(void*), alignof(void*));
+      }
+    }
+
+    if (!visible.empty()) {
+      void* cur = activeViewer_.load(std::memory_order_acquire);
+      const Candidate* best = nullptr;
+      const char* reason = "largest";
+
+      // Tier 1: visible pane currently under the mouse cursor
+      if (hoveredViewer) {
+        for (const auto& c : visible) {
+          if (c.viewer == hoveredViewer) {
+            best = &c;
+            reason = "hover";
+            break;
+          }
+        }
+      }
+
+      // Tier 2: keep current activeViewer_ if still visible in activeWindow
+      if (!best && cur) {
+        for (const auto& c : visible) {
+          if (c.viewer == cur && (c.inActiveWin || activeWin == nullptr)) {
+            best = &c;
+            reason = "sticky";
+            break;
+          }
+        }
+      }
+
+      // Tier 3: best visible pane in activeWindow (hasModel -> largest area)
+      if (!best && activeWin) {
+        for (const auto& c : visible) {
+          if (!c.inActiveWin) continue;
+          if (!best || (c.hasModel && !best->hasModel) ||
+              (c.hasModel == best->hasModel && c.area > best->area)) {
+            best = &c;
+            reason = "active_window";
+          }
+        }
+      }
+
+      // Tier 4: best visible pane in any window
+      if (!best) {
+        for (const auto& c : visible) {
+          if (!best || (c.hasModel && !best->hasModel) ||
+              (c.hasModel == best->hasModel && c.area > best->area)) {
+            best = &c;
+            reason = "visible_fallback";
+          }
+        }
+      }
+
+      if (best && best->viewer != cur) {
+        activeViewer_.store(best->viewer, std::memory_order_release);
+        activeArea_.store(best->area, std::memory_order_release);
+        activeHasModel_.store(best->hasModel, std::memory_order_release);
+        LOG_INF(
+            "switched active QtGlRenderer viewer=%p reason=%s panes=%zu "
+            "vp=%dx%d model=%p",
+            best->viewer, reason, visible.size(), best->w, best->h,
+            best->model);
+
+        CameraSnapshot snap{};
+        if (ReadLiveCamera(best->viewer, snap)) {
+          std::lock_guard<std::mutex> lock(stateMutex_);
+          pending_.valid = false;
+          snap.seq = snapshot_.seq + 1;
+          snapshot_ = snap;
+        }
+        if (fnQtRefresh_) {
+          reinterpret_cast<QtRefreshFn>(fnQtRefresh_)(best->viewer);
+        }
+      }
+    }
+  }
+
+  inGuiTimerCount_.fetch_sub(1, std::memory_order_acq_rel);
+}
+
 void RendererBridge::WakeRenderers() {
   if (!fnQtRefresh_ || !FindMainWindowByPid(GetCurrentProcessId())) {
     return;
   }
-  HMODULE qtWidgets = GetModuleHandleW(L"Qt6Widgets.dll");
-  HMODULE qtCore = GetModuleHandleW(L"Qt6Core.dll");
-  void* qtglQObjVt = ResolveProc(qtglDll_, "??_7QtGlRenderer@sr@@6BQObject@@@");
-  void* fnAllWidgets = qtWidgets
-      ? ResolveProc(qtWidgets, "?allWidgets@QApplication@@SA?AV?$QList@PEAVQWidget@@@@XZ")
-      : nullptr;
-  using QObjInheritsFn = bool(__fastcall*)(const void*, const char*);
-  auto fnQObjInherits = qtCore
-      ? reinterpret_cast<QObjInheritsFn>(
-            ResolveProc(qtCore, "?inherits@QObject@@QEBA_NPEBD@Z"))
-      : nullptr;
-  if (fnAllWidgets && (qtglQObjVt || fnQObjInherits)) {
-    unsigned char qlistBuf[64]{};
-    using AllWidgetsFn = void(__fastcall*)(void*);
-    reinterpret_cast<AllWidgetsFn>(fnAllWidgets)(qlistBuf);
-    auto* header = reinterpret_cast<uintptr_t*>(qlistBuf);
-    auto* elements = reinterpret_cast<uint8_t*>(header[1]);
-    const auto count = static_cast<intptr_t>(header[2]);
-    int woken = 0;
-    if (elements && count > 0 && count < 200000) {
-      for (intptr_t i = 0; i < count; ++i) {
-        void* widget = nullptr;
-        std::memcpy(&widget, elements + i * sizeof(void*), sizeof(widget));
-        if (!IsReadable(widget, 0xB0)) {
-          continue;
-        }
-        void* vt = *reinterpret_cast<void* const*>(widget);
-        const bool isQtGl =
-            (qtglQObjVt && vt == qtglQObjVt) ||
-            (fnQObjInherits && fnQObjInherits(widget, "sr::QtGlRenderer"));
-        if (isQtGl) {
-          void* viewer =
-              static_cast<uint8_t*>(widget) + offsets_.qtglViewerOffset;
-          if (IsQtGlViewer(viewer)) {
-            reinterpret_cast<QtRefreshFn>(fnQtRefresh_)(viewer);
-            ++woken;
-          }
+  if (!fnQAppAllWidgets_) {
+    return;
+  }
+  unsigned char qlistBuf[64]{};
+  reinterpret_cast<QAppAllWidgetsFn>(fnQAppAllWidgets_)(qlistBuf);
+  auto* header = reinterpret_cast<uintptr_t*>(qlistBuf);
+  void* arrayData = reinterpret_cast<void*>(header[0]);
+  auto* elements = reinterpret_cast<uint8_t*>(header[1]);
+  const auto count = static_cast<intptr_t>(header[2]);
+  int woken = 0;
+  if (elements && count > 0 && count < 200000) {
+    for (intptr_t i = 0; i < count; ++i) {
+      void* widget = nullptr;
+      std::memcpy(&widget, elements + i * sizeof(void*), sizeof(widget));
+      if (!IsReadable(widget, offsets_.qtglViewerOffset + sizeof(void*))) {
+        continue;
+      }
+      if (IsQtGlWidget(widget)) {
+        void* viewer =
+            static_cast<uint8_t*>(widget) + offsets_.qtglViewerOffset;
+        if (IsQtGlViewer(viewer)) {
+          EnsureViewerVtableHooked(viewer);
+          reinterpret_cast<QtRefreshFn>(fnQtRefresh_)(viewer);
+          ++woken;
         }
       }
     }
-    LOG_DBG("WakeRenderers: signaled %d QtGlRenderer instance(s)", woken);
   }
+  if (arrayData && fnQArrayDataDeallocate_) {
+    if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(arrayData)) ==
+        0) {
+      reinterpret_cast<QArrayDataDeallocFn>(fnQArrayDataDeallocate_)(
+          arrayData, sizeof(void*), alignof(void*));
+    }
+  }
+  LOG_DBG("WakeRenderers: signaled %d QtGlRenderer instance(s)", woken);
 }
 
 bool RendererBridge::ResolveSymbols() {
   qtglViewerVtable_ =
       ResolveProc(qtglDll_, "??_7QtGlRenderer@sr@@6BViewer@1@@");
+  qtglQObjVtable_ =
+      ResolveProc(qtglDll_, "??_7QtGlRenderer@sr@@6BQObject@@@");
   fnQtRefresh_ = ResolveProc(qtglDll_, "?Refresh@QtGlRenderer@sr@@UEAAXXZ");
+
+  HMODULE qtCore = GetModuleHandleW(L"Qt6Core.dll");
+  HMODULE qtWidgets = GetModuleHandleW(L"Qt6Widgets.dll");
+  fnQObjInherits_ = ResolveProc(qtCore, "?inherits@QObject@@QEBA_NPEBD@Z");
+  fnQArrayDataDeallocate_ =
+      ResolveProc(qtCore, "?deallocate@QArrayData@@SAXPEAU1@_J1@Z");
+  fnQAppAllWidgets_ = ResolveProc(
+      qtWidgets, "?allWidgets@QApplication@@SA?AV?$QList@PEAVQWidget@@@@XZ");
+  fnQAppActiveWindow_ =
+      ResolveProc(qtWidgets, "?activeWindow@QApplication@@SAPEAVQWidget@@XZ");
+  fnQWidgetIsVisible_ = ResolveProc(qtWidgets, "?isVisible@QWidget@@QEBA_NXZ");
+  fnQWidgetUnderMouse_ =
+      ResolveProc(qtWidgets, "?underMouse@QWidget@@QEBA_NXZ");
+  fnQWidgetWindow_ = ResolveProc(qtWidgets, "?window@QWidget@@QEBAPEAV1@XZ");
+  fnQWidgetParent_ =
+      ResolveProc(qtWidgets, "?parentWidget@QWidget@@QEBAPEAV1@XZ");
 
   orthoVtableObj_ =
       ResolveProc(sceneDll_, "??_7OrthographicCamera@sr@@6BObject@1@@");
@@ -424,10 +693,15 @@ void RendererBridge::ProbeOffsets() {
 }
 
 bool RendererBridge::InstallHooks() {
+  void** slot = nullptr;
+  void* orig = nullptr;
   const bool vtOk = HookVtableSlot(
       qtglViewerVtable_, fnViewerFrame_,
-      reinterpret_cast<void*>(&ViewerFrameHookProc), &vtableFrameSlot_,
-      &vtableFrameOrig_);
+      reinterpret_cast<void*>(&ViewerFrameHookProc), &slot, &orig);
+  if (vtOk) {
+    std::lock_guard<std::mutex> lock(hookMutex_);
+    hookedVtables_.push_back({qtglViewerVtable_, slot, orig});
+  }
   bool iatOk = false;
   if (uiDll_) {
     iatOk = HookIatEntry(uiDll_, "SceneRenderer.dll", "?Frame@Viewer@sr@@UEAAXXZ",
@@ -445,10 +719,23 @@ bool RendererBridge::InstallHooks() {
 
 void RendererBridge::UninstallHooks() {
   hooksInstalled_.store(false, std::memory_order_release);
-  if (vtableFrameSlot_ && vtableFrameOrig_) {
-    PatchPointer(vtableFrameSlot_, vtableFrameOrig_, nullptr);
-    vtableFrameSlot_ = nullptr;
-    vtableFrameOrig_ = nullptr;
+  if (guiTimerInstalled_.exchange(false, std::memory_order_acq_rel) &&
+      guiTimerHwnd_) {
+    KillTimer(guiTimerHwnd_, kGuiTimerId);
+    guiTimerHwnd_ = nullptr;
+  }
+  for (int i = 0;
+       i < 200 && inGuiTimerCount_.load(std::memory_order_acquire) > 0; ++i) {
+    Sleep(5);
+  }
+  {
+    std::lock_guard<std::mutex> lock(hookMutex_);
+    for (auto& h : hookedVtables_) {
+      if (h.slot && h.orig) {
+        PatchPointer(h.slot, h.orig, nullptr);
+      }
+    }
+    hookedVtables_.clear();
   }
   if (iatFrameSlot_ && iatFrameOrig_) {
     PatchPointer(iatFrameSlot_, iatFrameOrig_, nullptr);
@@ -524,7 +811,7 @@ bool RendererBridge::ReadLiveCamera(void* viewer, CameraSnapshot& out) const {
   reinterpret_cast<ViewerGetViewPortFn>(fnViewerGetViewPort_)(viewer, vp);
   const int w = vp[2];
   const int h = vp[3];
-  if (w < 200 || h < 200 || w > 16384 || h > 16384) {
+  if (w < 100 || h < 100 || w > 16384 || h > 16384) {
     return false;
   }
 
@@ -691,9 +978,7 @@ void RendererBridge::ApplyPendingToCamera(void* viewer, void* cam,
 void RendererBridge::OnViewerFrame(void* viewer) {
   inHookCount_.fetch_add(1, std::memory_order_acq_rel);
 
-  void* orig = fnViewerFrame_
-                   ? fnViewerFrame_
-                   : (vtableFrameOrig_ ? vtableFrameOrig_ : iatFrameOrig_);
+  void* orig = fnViewerFrame_ ? fnViewerFrame_ : iatFrameOrig_;
 
   static std::atomic<int> diagCount{0};
   bool isActiveCandidate = false;
@@ -703,7 +988,7 @@ void RendererBridge::OnViewerFrame(void* viewer) {
       int32_t vp[4]{};
       reinterpret_cast<ViewerGetViewPortFn>(fnViewerGetViewPort_)(viewer, vp);
       const int area =
-          (vp[2] >= 200 && vp[3] >= 200 && vp[2] <= 16384 && vp[3] <= 16384)
+          (vp[2] >= 100 && vp[3] >= 100 && vp[2] <= 16384 && vp[3] <= 16384)
               ? vp[2] * vp[3]
               : 0;
       if (area > 0) {
@@ -714,12 +999,20 @@ void RendererBridge::OnViewerFrame(void* viewer) {
               static_cast<const uint8_t*>(viewer) + offsets_.viewerModelOffset);
           const bool hasModel = (model != nullptr);
           void* cur = activeViewer_.load(std::memory_order_acquire);
+          const bool guiTimerActive =
+              guiTimerInstalled_.load(std::memory_order_acquire);
           const int curArea = activeArea_.load(std::memory_order_acquire);
           const bool curHasModel =
               activeHasModel_.load(std::memory_order_acquire);
-          if (cur == nullptr || viewer == cur ||
-              (hasModel && !curHasModel) ||
-              (hasModel == curHasModel && area > curArea)) {
+          // Once the GUI-thread multi-pane timer is installed, let it govern
+          // activeViewer_ via visibility + hover + activeWindow so smaller
+          // Merge/Align panes are never hijacked by the hidden main viewport.
+          const bool promote =
+              (cur == nullptr) || (viewer == cur) ||
+              (!guiTimerActive &&
+               ((hasModel && !curHasModel) ||
+                (hasModel == curHasModel && area > curArea)));
+          if (promote) {
             if (cur != viewer || hasModel != curHasModel) {
               activeViewer_.store(viewer, std::memory_order_release);
               activeArea_.store(area, std::memory_order_release);

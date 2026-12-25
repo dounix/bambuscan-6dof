@@ -137,9 +137,12 @@ DWORD WINAPI WorkerThread(LPVOID) {
     const bool focused = bambu6dof::IsProcessForeground(pid);
     navlib.SetForegroundFocus(focused);
 
-    if (!bambu6dof::RendererBridge::Get().GetSnapshot().valid &&
-        bambu6dof::FindMainWindowByPid(pid) != nullptr) {
-      bambu6dof::RendererBridge::Get().WakeRenderers();
+    HWND mainHwnd = bambu6dof::FindMainWindowByPid(pid);
+    if (mainHwnd != nullptr) {
+      bambu6dof::RendererBridge::Get().EnsureGuiTimer(mainHwnd);
+      if (!bambu6dof::RendererBridge::Get().GetSnapshot().valid) {
+        bambu6dof::RendererBridge::Get().WakeRenderers();
+      }
     }
 
     Sleep(50);

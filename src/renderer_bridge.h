@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 namespace bambu6dof {
 
@@ -83,8 +84,14 @@ class RendererBridge {
   // Wakes all QtGlRenderer instances once so an idle viewport captures state.
   void WakeRenderers();
 
-  // Internal hook handler called from ViewerFrameHook.
+  // Installs a lightweight 100ms Win32 timer on Bambu Scan's GUI thread so
+  // multi-pane hover / active-window viewer selection runs safely on the Qt
+  // main thread.
+  void EnsureGuiTimer(HWND mainHwnd);
+
+  // Internal hook handlers called from ViewerFrameHook / GuiTimerProc.
   void OnViewerFrame(void* viewer);
+  void OnGuiTimer();
 
  private:
   RendererBridge() = default;
@@ -94,9 +101,11 @@ class RendererBridge {
   bool InstallHooks();
   void UninstallHooks();
 
+  bool IsQtGlWidget(const void* widget) const;
   bool IsQtGlViewer(const void* viewer) const;
   bool IsOrthoCamera(const void* cam) const;
   bool IsPerspCamera(const void* cam) const;
+  bool EnsureViewerVtableHooked(void* viewer);
   bool ReadLiveCamera(void* viewer, CameraSnapshot& out) const;
   void ApplyPendingToCamera(void* viewer, void* cam,
                             const PendingCameraPose& pending);
@@ -107,10 +116,21 @@ class RendererBridge {
 
   // Resolved RTTI / vtables
   void* qtglViewerVtable_ = nullptr;
+  void* qtglQObjVtable_ = nullptr;
   void* orthoVtableObj_ = nullptr;
   void* orthoVtableEv_ = nullptr;
   void* perspVtableObj_ = nullptr;
   void* perspVtableEv_ = nullptr;
+
+  // Resolved Qt6 helpers (for multi-pane visibility / hover / active window)
+  void* fnQAppAllWidgets_ = nullptr;
+  void* fnQAppActiveWindow_ = nullptr;
+  void* fnQObjInherits_ = nullptr;
+  void* fnQWidgetIsVisible_ = nullptr;
+  void* fnQWidgetUnderMouse_ = nullptr;
+  void* fnQWidgetWindow_ = nullptr;
+  void* fnQWidgetParent_ = nullptr;
+  void* fnQArrayDataDeallocate_ = nullptr;
 
   // Resolved functions
   void* fnViewerFrame_ = nullptr;
@@ -139,11 +159,20 @@ class RendererBridge {
 
   RendererOffsets offsets_{};
 
-  // Hook slots
-  void** vtableFrameSlot_ = nullptr;
-  void* vtableFrameOrig_ = nullptr;
+  // Hook slots (primary + dynamically discovered QtGlRenderer subclass vtables)
+  struct HookedSlot {
+    void* vtable = nullptr;
+    void** slot = nullptr;
+    void* orig = nullptr;
+  };
+  mutable std::mutex hookMutex_;
+  std::vector<HookedSlot> hookedVtables_;
   void** iatFrameSlot_ = nullptr;
   void* iatFrameOrig_ = nullptr;
+
+  HWND guiTimerHwnd_ = nullptr;
+  std::atomic<bool> guiTimerInstalled_{false};
+  std::atomic<int> inGuiTimerCount_{0};
 
   std::atomic<void*> activeViewer_{nullptr};
   std::atomic<int> activeArea_{0};
